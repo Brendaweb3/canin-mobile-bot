@@ -418,7 +418,7 @@
   <!-- MODAL DEPLACER RDV -->
   <div id="modal-move" class="modal-backdrop" onclick="if(event.target===this)fermerModalMove()">
     <div class="modal-sheet">
-      <h3 style="margin:0 0 6px;">🔄 Déplacer le rendez-vous</h3>
+      <h3 style="margin:0 0 6px;">✏️ Modifier horaire ou durée</h3>
       <div id="mm-label" style="font-size:13px; color:var(--muted); margin-bottom:10px;"></div>
       <input type="hidden" id="mm-id">
       <input type="hidden" id="mm-old-date">
@@ -428,6 +428,13 @@
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
         <div><label>Nouvelle date</label><input type="date" id="mm-date" class="input"></div>
         <div><label>Nouvelle heure</label><input type="time" id="mm-heure" class="input" step="900"></div>
+      </div>
+      <label style="margin-top:12px;">Durée du rendez-vous</label>
+      <div class="cat-grid" id="mm-dur-grid">
+        <button type="button" class="cat-btn" data-dur="30" onclick="choisirDureeMove(30)">30 min</button>
+        <button type="button" class="cat-btn" data-dur="60" onclick="choisirDureeMove(60)">1h00</button>
+        <button type="button" class="cat-btn" data-dur="90" onclick="choisirDureeMove(90)">1h30</button>
+        <button type="button" class="cat-btn" data-dur="120" onclick="choisirDureeMove(120)">2h00</button>
       </div>
       <label style="display:flex; align-items:center; gap:8px; text-transform:none; font-size:14px; color:var(--text); margin-top:12px;">
         <input type="checkbox" id="mm-sms" checked style="width:18px; height:18px;">
@@ -786,7 +793,7 @@
             `;
             const actionsHtml = isReadOnly ? telBtn : `
                 ${telBtn}
-                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">🔄 Déplacer</button>
+                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">✏️ Déplacer / Durée</button>
                 <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
             `;
             return `<div class="card">
@@ -811,12 +818,20 @@
       }
     }
 
+    function choisirDureeMove(d) {
+      const durVal = Number(d) || 60;
+      document.getElementById('mm-dur').value = durVal;
+      document.querySelectorAll('#mm-dur-grid .cat-btn').forEach(b => {
+        b.classList.toggle('active', Number(b.dataset.dur) === durVal);
+      });
+    }
+
     function ouvrirModalMove(ev) {
       document.getElementById('mm-id').value = ev.id;
       document.getElementById('mm-old-date').value = ev.date;
       document.getElementById('mm-animal').value = (ev.title || '').split('\n').pop().split('(')[0].trim();
       document.getElementById('mm-tel').value = ev.telephone || '';
-      document.getElementById('mm-dur').value = ev.duree_minutes || 60;
+      choisirDureeMove(ev.duree_minutes || 60);
       document.getElementById('mm-date').value = ev.date;
       document.getElementById('mm-heure').value = ev.heure_debut;
       document.getElementById('mm-label').textContent = `${ev.date_fr} à ${ev.heure_debut} — ${ev.title}`;
@@ -850,7 +865,7 @@
         });
         if (res.status === 'success') {
           fermerModalMove();
-          toast('✅ Rendez-vous déplacé !');
+          toast('✅ Rendez-vous mis à jour !');
           chargerAgenda();
         } else {
           toast('❌ ' + (res.message || 'Déplacement impossible'));

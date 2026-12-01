@@ -1865,7 +1865,20 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     except ValueError as ve:
                         self._send_json(400, {"status": "error", "message": str(ve)})
                         return
-                    dur = int(payload.get("duree_minutes") or 60)
+                    raw_dur = payload.get("duree_minutes")
+                    if raw_dur is None or raw_dur == "":
+                        dur = 60
+                    else:
+                        try:
+                            if isinstance(raw_dur, bool):
+                                raise ValueError("bool")
+                            dur = int(raw_dur)
+                        except (TypeError, ValueError):
+                            self._send_json(400, {"status": "error", "message": "Durée invalide (entier entre 15 et 360 minutes requis)."})
+                            return
+                    if dur < 15 or dur > 360:
+                        self._send_json(400, {"status": "error", "message": "Durée invalide (doit être comprise entre 15 et 360 minutes)."})
+                        return
                     end_dt = start_dt + timedelta(minutes=dur)
                     tz_p = _get_paris_tz()
                     tel = (payload.get("telephone") or "").strip()

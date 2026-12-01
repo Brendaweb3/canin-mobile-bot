@@ -913,6 +913,45 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertEqual(mock_post.call_args.kwargs["json"]["action"], "move")
         self.assertEqual(mock_post.call_args.kwargs["json"]["eventId"], "ev_self")
 
+    def test_pro_rdv_deplacer_duration_update_and_validation(self):
+        # 1. Modification de durée à 30 min -> new_end == new_start + 30 min
+        h_30, codes_30 = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev_dur",
+            "old_date": "2026-12-01",
+            "new_date": "2026-12-01",
+            "new_heure": "10:00",
+            "duree_minutes": 30,
+        }, pin=ws.PRO_PIN)
+        mock_r = MagicMock(status_code=200)
+        mock_r.json.return_value = {"status": "success", "message": "Déplacé"}
+        with patch.object(ws.requests, "post", return_value=mock_r) as mock_post:
+            h_30.do_POST()
+        self.assertEqual(codes_30[0], 200)
+        sent = mock_post.call_args.kwargs["json"]
+        dt_s = datetime.fromisoformat(sent["new_start"])
+        dt_e = datetime.fromisoformat(sent["new_end"])
+        self.assertEqual(int((dt_e - dt_s).total_seconds() // 60), 30)
+
+        # 2. Durée 0 -> HTTP 400
+        h_zero, codes_zero = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev_dur",
+            "new_date": "2026-12-01",
+            "new_heure": "10:00",
+            "duree_minutes": 0,
+        }, pin=ws.PRO_PIN)
+        h_zero.do_POST()
+        self.assertEqual(codes_zero[0], 400)
+
+        # 3. Durée "abc" -> HTTP 400
+        h_abc, codes_abc = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev_dur",
+            "new_date": "2026-12-01",
+            "new_heure": "10:00",
+            "duree_minutes": "abc",
+        }, pin=ws.PRO_PIN)
+        h_abc.do_POST()
+        self.assertEqual(codes_abc[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
