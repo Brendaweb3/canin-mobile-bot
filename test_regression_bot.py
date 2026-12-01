@@ -952,6 +952,38 @@ class TestCaninBotRegression(unittest.TestCase):
         h_abc.do_POST()
         self.assertEqual(codes_abc[0], 400)
 
+    def test_pro_agenda_90_days_and_views_in_pro_html(self):
+        import os
+        tz = timezone(timedelta(hours=1))
+        in_60d = (datetime.now(tz) + timedelta(days=60)).replace(hour=14, minute=0, second=0, microsecond=0)
+        fake_live = [{
+            "id": "ev_60d",
+            "start": in_60d.isoformat(),
+            "end": (in_60d + timedelta(hours=1)).isoformat(),
+            "title": "14h00 à 15h00\nLuna (Caniche)",
+            "description": "Tél : 0611223344",
+            "calendarName": "CANINS MOBILE",
+        }]
+        h, codes = self._make_get_handler("/api/pro/agenda", pin=ws.PRO_PIN)
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live):
+            h.do_GET()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(len(res["events"]), 1)
+        self.assertEqual(res["events"][0]["id"], "ev_60d")
+
+        base = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(base, "pro.html"), "r", encoding="utf-8") as f:
+            pro_html = f.read()
+        self.assertIn("setAgendaView('day')", pro_html)
+        self.assertIn("setAgendaView('week')", pro_html)
+        self.assertIn("setAgendaView('month')", pro_html)
+        self.assertIn("month-grid", pro_html)
+        self.assertIn("renderAgendaCard", pro_html)
+        self.assertNotIn("toISOString().slice(0, 10)", pro_html)
+        self.assertNotRegex(pro_html, r"\bconfirm\(")
+        self.assertNotRegex(pro_html, r"onclick='[^']*JSON")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1628,7 +1628,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
             tz = _get_paris_tz()
             now_p = datetime.now(tz)
             start_day = now_p.date()
-            end_day = start_day + timedelta(days=35)
+            end_day = start_day + timedelta(days=90)
             events_out = []
             for ev in live:
                 st_iso = ev.get("start", "")

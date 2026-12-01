@@ -169,12 +169,97 @@
       font-size: 14px;
       font-weight: 800;
       color: var(--brand);
-      margin: 16px 0 8px;
+      margin: 14px 0 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
     }
     .day-pill { font-size: 11px; background: var(--brand-soft); color: var(--brand); padding: 3px 8px; border-radius: 999px; }
+    .agenda-toolbar {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 10px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      border: 1px solid #f1ece8;
+    }
+    .view-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+    .view-tab-btn {
+      min-height: 38px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: #fff;
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .view-tab-btn.active { border-color: var(--brand); background: var(--brand); color: #fff; }
+    .agenda-nav-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .agenda-nav-row .btn-sm { min-height: 36px; padding: 6px 10px; }
+    .agenda-date-input {
+      flex: 1;
+      min-width: 125px;
+      min-height: 36px;
+      padding: 5px 8px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      background: #fff;
+    }
+    .agenda-period-title { font-size: 13px; font-weight: 800; color: var(--muted); margin-top: 8px; text-align: center; }
+    .week-empty-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      margin-bottom: 6px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px dashed var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .month-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 4px;
+      background: var(--card);
+      border-radius: 16px;
+      padding: 10px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      border: 1px solid #f1ece8;
+    }
+    .month-dow { text-align: center; font-size: 11px; font-weight: 800; color: var(--muted); padding-bottom: 4px; }
+    .month-cell {
+      min-height: 48px;
+      border-radius: 10px;
+      border: 1.5px solid transparent;
+      background: #faf8f6;
+      padding: 4px 2px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .month-cell.other-month { opacity: 0.4; }
+    .month-cell.today { border-color: var(--sage); }
+    .month-cell.selected { border-color: var(--brand); background: var(--brand-soft); }
+    .month-cell .day-num { font-size: 13px; font-weight: 800; color: var(--text); }
+    .month-cell .day-count {
+      font-size: 10px;
+      font-weight: 800;
+      background: var(--brand);
+      color: #fff;
+      border-radius: 999px;
+      padding: 1px 6px;
+      line-height: 1.3;
+    }
 
     /* Bottom nav */
     nav.bottom-nav {
@@ -305,9 +390,23 @@
 
       <!-- ONGLET 2 : AGENDA LIVE -->
       <section id="tab-agenda" class="tab-pane">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <strong style="font-size:15px;">35 prochains jours (Google Agenda)</strong>
-          <button class="btn btn-outline btn-sm" onclick="chargerAgenda()">🔄 Actualiser</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:15px;">Agenda en direct (90 jours)</strong>
+        </div>
+        <div class="agenda-toolbar">
+          <div class="view-tabs">
+            <button type="button" id="view-btn-day" class="view-tab-btn" onclick="setAgendaView('day')">Jour</button>
+            <button type="button" id="view-btn-week" class="view-tab-btn active" onclick="setAgendaView('week')">Semaine</button>
+            <button type="button" id="view-btn-month" class="view-tab-btn" onclick="setAgendaView('month')">Mois</button>
+          </div>
+          <div class="agenda-nav-row">
+            <button type="button" class="btn btn-outline btn-sm" onclick="stepAgenda(-1)" aria-label="Précédent">◀</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="goAgendaToday()">Aujourd'hui</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="stepAgenda(1)" aria-label="Suivant">▶</button>
+            <input type="date" id="agenda-date-jump" class="agenda-date-input" onchange="jumpAgendaDate(this.value)">
+            <button type="button" class="btn btn-outline btn-sm" onclick="chargerAgenda()" aria-label="Actualiser">🔄</button>
+          </div>
+          <div id="agenda-period-title" class="agenda-period-title"></div>
         </div>
         <div id="agenda-list"></div>
       </section>
@@ -481,6 +580,22 @@
     let CLIENT_LIST = [];
     let SUGGEST_LIST = [];
     let AGENDA_EVENTS = [];
+    let agendaView = 'week';
+
+    function formatLocalDate(d) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function parseLocalDate(str) {
+      const parts = (str || '').split('-').map(Number);
+      if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+        return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+      }
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+    }
+
+    let agendaCursorDate = formatLocalDate(new Date());
 
     function toast(msg) {
       const t = document.getElementById('toast');
@@ -763,6 +878,186 @@
       }
     }
 
+    function setAgendaView(v) {
+      agendaView = v;
+      ['day', 'week', 'month'].forEach(k => {
+        const b = document.getElementById('view-btn-' + k);
+        if (b) b.classList.toggle('active', k === v);
+      });
+      renderAgenda();
+    }
+
+    function stepAgenda(dir) {
+      const d = parseLocalDate(agendaCursorDate);
+      if (agendaView === 'day') {
+        d.setDate(d.getDate() + dir);
+      } else if (agendaView === 'week') {
+        d.setDate(d.getDate() + dir * 7);
+      } else {
+        const origDay = d.getDate();
+        d.setDate(1);
+        d.setMonth(d.getMonth() + dir);
+        const maxD = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+        d.setDate(Math.min(origDay, maxD));
+      }
+      agendaCursorDate = formatLocalDate(d);
+      renderAgenda();
+    }
+
+    function goAgendaToday() {
+      agendaCursorDate = formatLocalDate(new Date());
+      renderAgenda();
+    }
+
+    function jumpAgendaDate(val) {
+      if (!val) return;
+      agendaCursorDate = val;
+      renderAgenda();
+    }
+
+    function selectMonthDay(dateStr) {
+      agendaCursorDate = dateStr;
+      renderAgenda();
+    }
+
+    function formatDateFrShort(d) {
+      const jours = ['Dim.', 'Lun.', 'Mar.', 'Mer.', 'Jeu.', 'Ven.', 'Sam.'];
+      const mois = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+      return `${jours[d.getDay()]} ${d.getDate()} ${mois[d.getMonth()]}`;
+    }
+
+    function formatDateFrLong(d) {
+      const jours = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+      const mois = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+      return `${jours[d.getDay()]} ${d.getDate()} ${mois[d.getMonth()]} ${d.getFullYear()}`;
+    }
+
+    function secteurPourDateObj(d) {
+      const wd = d.getDay();
+      if (wd === 4 || wd === 5) return 'Saint-Pée-sur-Nivelle';
+      if (wd === 1 || wd === 2 || wd === 3 || wd === 6) return 'Urrugne';
+      return 'Repos';
+    }
+
+    function renderAgendaCard(ev, idx) {
+      const telBtn = ev.telephone ? `<a class="btn btn-outline btn-sm" href="tel:${esc(ev.telephone.replace(/\s+/g,''))}">📞 ${esc(ev.telephone)}</a>` : '';
+      const isReadOnly = Boolean(ev.allDay || ev.calendar_name === 'Sandrine Perso');
+      const badges = `
+        ${ev.allDay ? '<span class="badge cat-C">Journée</span>' : `<span class="badge cat-B">${ev.duree_minutes} min</span>`}
+        ${ev.calendar_name && ev.calendar_name !== 'CANINS MOBILE' ? `<span class="badge cat-C">${esc(ev.calendar_name)}</span>` : ''}
+        ${isReadOnly ? '<span class="badge cat-D">Lecture seule</span>' : ''}
+      `;
+      const actionsHtml = isReadOnly ? telBtn : `
+          ${telBtn}
+          <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">✏️ Déplacer / Durée</button>
+          <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
+      `;
+      return `<div class="card">
+        <div class="card-top">
+          <div>
+            <div class="animal-name">${esc(ev.heure_debut)} – ${esc(ev.heure_fin)}</div>
+            <div class="owner-name">${esc(ev.title)}</div>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
+            ${badges}
+          </div>
+        </div>
+        <div class="card-actions">
+          ${actionsHtml}
+        </div>
+      </div>`;
+    }
+
+    function renderAgenda() {
+      const list = document.getElementById('agenda-list');
+      const jumpInput = document.getElementById('agenda-date-jump');
+      const periodEl = document.getElementById('agenda-period-title');
+      if (jumpInput) jumpInput.value = agendaCursorDate;
+
+      const byDay = {};
+      AGENDA_EVENTS.forEach((ev, idx) => { (byDay[ev.date] = byDay[ev.date] || []).push({ ev, idx }); });
+
+      const cursorD = parseLocalDate(agendaCursorDate);
+      const todayStr = formatLocalDate(new Date());
+
+      if (agendaView === 'day') {
+        if (periodEl) periodEl.textContent = formatDateFrLong(cursorD);
+        const items = byDay[agendaCursorDate] || [];
+        const sec = items.length ? items[0].ev.secteur : secteurPourDateObj(cursorD);
+        const head = `<div class="day-header"><span>📅 ${esc(formatDateFrLong(cursorD))}</span><span class="day-pill">${esc(sec)} · ${items.length} RDV</span></div>`;
+        const body = items.length
+          ? items.map(({ ev, idx }) => renderAgendaCard(ev, idx)).join('')
+          : '<div class="card" style="text-align:center; color:var(--muted);">Aucun rendez-vous prévu ce jour-là.</div>';
+        list.innerHTML = head + body;
+        return;
+      }
+
+      if (agendaView === 'week') {
+        const monday = new Date(cursorD);
+        const offset = (cursorD.getDay() + 6) % 7;
+        monday.setDate(cursorD.getDate() - offset);
+        const sunday = new Date(monday);
+        sunday.setDate(monday.getDate() + 6);
+        if (periodEl) periodEl.textContent = `Semaine du ${formatDateFrShort(monday)} au ${formatDateFrShort(sunday)}`;
+
+        let html = '';
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(monday);
+          d.setDate(monday.getDate() + i);
+          const dStr = formatLocalDate(d);
+          const items = byDay[dStr] || [];
+          if (items.length > 0) {
+            const firstEv = items[0].ev;
+            html += `<div class="day-header"><span>📅 ${esc(firstEv.date_fr || formatDateFrLong(d))}</span><span class="day-pill">${esc(firstEv.secteur)} · ${items.length} RDV</span></div>`;
+            html += items.map(({ ev, idx }) => renderAgendaCard(ev, idx)).join('');
+          } else {
+            html += `<div class="week-empty-row"><span>📅 ${esc(formatDateFrShort(d))}</span><span>Aucun RDV</span></div>`;
+          }
+        }
+        list.innerHTML = html;
+        return;
+      }
+
+      // Vue Mois
+      const moisNoms = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+      if (periodEl) periodEl.textContent = `${moisNoms[cursorD.getMonth()]} ${cursorD.getFullYear()}`;
+      const firstOfMonth = new Date(cursorD.getFullYear(), cursorD.getMonth(), 1, 12, 0, 0);
+      const lastOfMonth = new Date(cursorD.getFullYear(), cursorD.getMonth() + 1, 0, 12, 0, 0);
+      const gridStart = new Date(firstOfMonth);
+      gridStart.setDate(1 - ((firstOfMonth.getDay() + 6) % 7));
+      const totalCells = ((firstOfMonth.getDay() + 6) % 7 + lastOfMonth.getDate()) > 35 ? 42 : 35;
+
+      let gridHtml = '<div class="month-grid">';
+      ['L', 'M', 'M', 'J', 'V', 'S', 'D'].forEach(dow => {
+        gridHtml += `<div class="month-dow">${dow}</div>`;
+      });
+      for (let c = 0; c < totalCells; c++) {
+        const cellD = new Date(gridStart);
+        cellD.setDate(gridStart.getDate() + c);
+        const dStr = formatLocalDate(cellD);
+        const count = (byDay[dStr] || []).length;
+        const cls = [
+          'month-cell',
+          cellD.getMonth() !== cursorD.getMonth() ? 'other-month' : '',
+          dStr === todayStr ? 'today' : '',
+          dStr === agendaCursorDate ? 'selected' : ''
+        ].filter(Boolean).join(' ');
+        gridHtml += `<div class="${cls}" onclick="selectMonthDay('${dStr}')">
+          <span class="day-num">${cellD.getDate()}</span>
+          ${count > 0 ? `<span class="day-count">${count}</span>` : ''}
+        </div>`;
+      }
+      gridHtml += '</div>';
+
+      const selItems = byDay[agendaCursorDate] || [];
+      const selSec = selItems.length ? selItems[0].ev.secteur : secteurPourDateObj(cursorD);
+      const selHead = `<div class="day-header"><span>📅 ${esc(formatDateFrLong(cursorD))}</span><span class="day-pill">${esc(selSec)} · ${selItems.length} RDV</span></div>`;
+      const selBody = selItems.length
+        ? selItems.map(({ ev, idx }) => renderAgendaCard(ev, idx)).join('')
+        : '<div class="card" style="text-align:center; color:var(--muted);">Aucun rendez-vous ce jour-là.</div>';
+      list.innerHTML = gridHtml + selHead + selBody;
+    }
+
     async function chargerAgenda() {
       const list = document.getElementById('agenda-list');
       list.innerHTML = '<div class="card" style="text-align:center; color:var(--muted);">Chargement de Google Agenda en direct...</div>';
@@ -772,47 +1067,8 @@
           list.innerHTML = `<div class="card" style="color:#b91c1c;">❌ ${esc(data.message)}</div>`;
           return;
         }
-        if (!data.events || data.events.length === 0) {
-          list.innerHTML = '<div class="card">Aucun rendez-vous à venir sur les 35 prochains jours.</div>';
-          return;
-        }
-        AGENDA_EVENTS = data.events;
-        const byDay = {};
-        AGENDA_EVENTS.forEach((ev, idx) => { (byDay[ev.date] = byDay[ev.date] || []).push({ ev, idx }); });
-        list.innerHTML = Object.keys(byDay).sort().map(d => {
-          const items = byDay[d];
-          const firstEv = items[0].ev;
-          const head = `<div class="day-header"><span>📅 ${esc(firstEv.date_fr)}</span><span class="day-pill">${esc(firstEv.secteur)} · ${items.length} RDV</span></div>`;
-          const cards = items.map(({ ev, idx }) => {
-            const telBtn = ev.telephone ? `<a class="btn btn-outline btn-sm" href="tel:${esc(ev.telephone.replace(/\s+/g,''))}">📞 ${esc(ev.telephone)}</a>` : '';
-            const isReadOnly = Boolean(ev.allDay || ev.calendar_name === 'Sandrine Perso');
-            const badges = `
-              ${ev.allDay ? '<span class="badge cat-C">Journée</span>' : `<span class="badge cat-B">${ev.duree_minutes} min</span>`}
-              ${ev.calendar_name && ev.calendar_name !== 'CANINS MOBILE' ? `<span class="badge cat-C">${esc(ev.calendar_name)}</span>` : ''}
-              ${isReadOnly ? '<span class="badge cat-D">Lecture seule</span>' : ''}
-            `;
-            const actionsHtml = isReadOnly ? telBtn : `
-                ${telBtn}
-                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">✏️ Déplacer / Durée</button>
-                <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
-            `;
-            return `<div class="card">
-              <div class="card-top">
-                <div>
-                  <div class="animal-name">${esc(ev.heure_debut)} – ${esc(ev.heure_fin)}</div>
-                  <div class="owner-name">${esc(ev.title)}</div>
-                </div>
-                <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-                  ${badges}
-                </div>
-              </div>
-              <div class="card-actions">
-                ${actionsHtml}
-              </div>
-            </div>`;
-          }).join('');
-          return head + cards;
-        }).join('');
+        AGENDA_EVENTS = data.events || [];
+        renderAgenda();
       } catch (e) {
         list.innerHTML = '<div class="card" style="color:#b91c1c;">Erreur de connexion à Google Agenda.</div>';
       }
