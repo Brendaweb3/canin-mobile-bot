@@ -567,6 +567,42 @@ class TestCaninBotRegression(unittest.TestCase):
         res = json.loads(h.wfile.getvalue().decode("utf-8"))
         self.assertEqual(res["events"][0]["calendar_name"], "CANINS MANUEL")
 
+    def test_larria_has_mobile_and_landline(self):
+        import os
+        db_path = os.path.join(os.path.dirname(__file__), "clients_db.json")
+        with open(db_path, encoding="utf-8") as f:
+            db = json.load(f)
+        larria = [c for c in db if c.get("id") == "CANIN-0388"][0]
+        self.assertEqual(larria["tel"], "06 28 23 81 26")
+        self.assertIn("0628238126", larria["tels_clean"])
+        self.assertIn("0559201832", larria["tels_clean"])
+
+    def test_pro_agenda_resolves_phone_from_clients_db_when_missing_in_calendar(self):
+        import io
+        tz = timezone(timedelta(hours=1))
+        tmr = (datetime.now(tz) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        fake_live = [{
+            "id": "ev_sorondo",
+            "start": tmr.isoformat(),
+            "end": (tmr + timedelta(hours=1)).isoformat(),
+            "title": "10h00 Indy york Mme\nSorondo",
+            "description": "`10h00` : Sorondo — Yorkshire (Cat. `B` - 1h00 strict) ➡️ Réf: `CANIN-0608`",
+            "calendarName": "CANINS MOBILE",
+        }]
+        h = object.__new__(ws.WebhookHTTPHandler)
+        h.path = "/api/pro/agenda"
+        h.headers = {"X-Pro-Pin": ws.PRO_PIN}
+        h.wfile = io.BytesIO()
+        codes = []
+        h.send_response = lambda c: codes.append(c)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live):
+            h.do_GET()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res["events"][0]["telephone"].replace(" ", ""), "0678155798")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

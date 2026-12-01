@@ -86,6 +86,32 @@ def _extraire_mobile_fr(*textes: str) -> str:
                 return digits
     return ""
 
+def _resoudre_telephone_evenement(titre: str, desc: str) -> str:
+    """Extrait le téléphone depuis le texte de l'événement ou le retrouve dans CLIENTS_DB (Réf CANIN-XXXX ou nom)."""
+    tel = _extraire_mobile_fr(titre, desc)
+    if tel:
+        return tel
+    m_fixe = re.search(r'(?:(?:\+33|0033)[\s\.]?|0)([1-9](?:[\s\.]?\d{2}){4})', f"{titre} {desc}")
+    if m_fixe:
+        digits = "0" + re.sub(r"\D", "", m_fixe.group(1))
+        if len(digits) == 10:
+            return digits
+    m_ref = re.search(r'(CANIN-[A-Z0-9-]+)', desc or "")
+    if m_ref:
+        ref_id = m_ref.group(1)
+        for c in reversed(CLIENTS_DB):
+            if c.get("id") == ref_id:
+                t_c = (c.get("tel") or "").strip()
+                if t_c and "renseigner" not in t_c.lower():
+                    return re.sub(r"\s+", " ", t_c)
+    c_found = trouver_client_dans_base(f"{titre} {desc}")
+    if c_found:
+        t_c = (c_found.get("tel") or "").strip()
+        if t_c and "renseigner" not in t_c.lower():
+            return re.sub(r"\s+", " ", t_c)
+    return ""
+
+
 def _formater_date_heure_fr(iso_or_date: str, time_str: str = "") -> tuple:
     """Retourne (date_fr 'JJ/MM/AAAA', heure 'HHhMM') ou ('', '') si non parsable."""
     raw = (iso_or_date or "").strip()
@@ -1492,7 +1518,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         "duree_minutes": dur_m,
                         "title": titre,
                         "description": desc,
-                        "telephone": _extraire_mobile_fr(titre, desc),
+                        "telephone": _resoudre_telephone_evenement(titre, desc),
                         "secteur": deduire_secteur_par_date(d_str),
                         "calendar_name": ev.get("calendarName", "CANINS MOBILE")
                     })
@@ -2396,11 +2422,10 @@ def watchdog_surveillance_boucle():
                             if (dt_ev.date() - dt_cr.date()).days < 2:
                                 continue # Pris la veille pour le lendemain -> pas de rappel inutile
                         desc = ev.get("description", "")
-                        m_tel = re.search(r'(0[67](?:[\s\.]?\d{2}){4})', desc)
-                        tel_rappel = m_tel.group(1) if m_tel else ""
+                        titre_clean = ev.get("title", "").replace("\n", " ")
+                        tel_rappel = _extraire_mobile_fr(desc, _resoudre_telephone_evenement(titre_clean, desc))
                         if not tel_rappel:
                             continue
-                        titre_clean = ev.get("title", "").replace("\n", " ")
                         h_rap = dt_ev.strftime("%Hh%M")
                         msg_rap = (
                             f"Bonjour ! Sandrine (La Canin Mobile) vous attend demain à {h_rap} pour {titre_clean}. "
