@@ -183,7 +183,7 @@
       box-shadow: var(--shadow);
       border: 1px solid #f1ece8;
     }
-    .view-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+    .view-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
     .view-tab-btn {
       min-height: 38px;
       border-radius: 10px;
@@ -260,6 +260,60 @@
       padding: 1px 6px;
       line-height: 1.3;
     }
+    .year-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    @media (min-width: 720px) {
+      .year-grid { grid-template-columns: repeat(3, 1fr); }
+    }
+    @media (min-width: 980px) {
+      .year-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+    .year-month-card {
+      background: var(--card);
+      border-radius: 14px;
+      padding: 8px;
+      box-shadow: var(--shadow);
+      border: 1px solid #f1ece8;
+    }
+    .year-month-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      cursor: pointer;
+    }
+    .year-month-name { font-size: 13px; font-weight: 800; color: var(--brand); }
+    .year-month-badge {
+      font-size: 10px;
+      font-weight: 800;
+      background: var(--brand-soft);
+      color: var(--brand);
+      border-radius: 999px;
+      padding: 1px 6px;
+    }
+    .year-mini-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 2px;
+      text-align: center;
+    }
+    .year-mini-dow { font-size: 9px; font-weight: 800; color: var(--muted); padding-bottom: 2px; }
+    .year-mini-day {
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 20px;
+      border-radius: 6px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .year-mini-day.empty { cursor: default; }
+    .year-mini-day.has-events { background: var(--brand-soft); color: var(--brand); font-weight: 800; }
+    .year-mini-day.today { outline: 1.5px solid var(--sage); }
+    .year-mini-day.selected { background: var(--brand); color: #fff; }
 
     /* Bottom nav */
     nav.bottom-nav {
@@ -391,13 +445,14 @@
       <!-- ONGLET 2 : AGENDA LIVE -->
       <section id="tab-agenda" class="tab-pane">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <strong style="font-size:15px;">Agenda en direct (90 jours)</strong>
+          <strong style="font-size:15px;">Agenda en direct (1 an)</strong>
         </div>
         <div class="agenda-toolbar">
           <div class="view-tabs">
             <button type="button" id="view-btn-day" class="view-tab-btn" onclick="setAgendaView('day')">Jour</button>
             <button type="button" id="view-btn-week" class="view-tab-btn active" onclick="setAgendaView('week')">Semaine</button>
             <button type="button" id="view-btn-month" class="view-tab-btn" onclick="setAgendaView('month')">Mois</button>
+            <button type="button" id="view-btn-year" class="view-tab-btn" onclick="setAgendaView('year')">Année</button>
           </div>
           <div class="agenda-nav-row">
             <button type="button" class="btn btn-outline btn-sm" onclick="stepAgenda(-1)" aria-label="Précédent">◀</button>
@@ -880,7 +935,7 @@
 
     function setAgendaView(v) {
       agendaView = v;
-      ['day', 'week', 'month'].forEach(k => {
+      ['day', 'week', 'month', 'year'].forEach(k => {
         const b = document.getElementById('view-btn-' + k);
         if (b) b.classList.toggle('active', k === v);
       });
@@ -893,6 +948,14 @@
         d.setDate(d.getDate() + dir);
       } else if (agendaView === 'week') {
         d.setDate(d.getDate() + dir * 7);
+      } else if (agendaView === 'year') {
+        const origDay = d.getDate();
+        const origMonth = d.getMonth();
+        d.setDate(1);
+        d.setFullYear(d.getFullYear() + dir);
+        const maxD = new Date(d.getFullYear(), origMonth + 1, 0).getDate();
+        d.setMonth(origMonth);
+        d.setDate(Math.min(origDay, maxD));
       } else {
         const origDay = d.getDate();
         d.setDate(1);
@@ -918,6 +981,16 @@
     function selectMonthDay(dateStr) {
       agendaCursorDate = dateStr;
       renderAgenda();
+    }
+
+    function openMonthFromYear(yr, monthIdx) {
+      agendaCursorDate = `${yr}-${String(monthIdx + 1).padStart(2, '0')}-01`;
+      setAgendaView('month');
+    }
+
+    function openDayFromYear(dateStr) {
+      agendaCursorDate = dateStr;
+      setAgendaView('day');
     }
 
     function formatDateFrShort(d) {
@@ -1018,8 +1091,51 @@
         return;
       }
 
-      // Vue Mois
       const moisNoms = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+
+      if (agendaView === 'year') {
+        const yr = cursorD.getFullYear();
+        if (periodEl) periodEl.textContent = `Année ${yr}`;
+        let yearHtml = '<div class="year-grid">';
+        for (let m = 0; m < 12; m++) {
+          const firstM = new Date(yr, m, 1, 12, 0, 0);
+          const daysInM = new Date(yr, m + 1, 0, 12, 0, 0).getDate();
+          const leading = (firstM.getDay() + 6) % 7;
+          let monthCount = 0;
+          for (let dNum = 1; dNum <= daysInM; dNum++) {
+            const dStr = `${yr}-${String(m + 1).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+            monthCount += (byDay[dStr] || []).length;
+          }
+          yearHtml += `<div class="year-month-card">
+            <div class="year-month-head" onclick="openMonthFromYear(${yr}, ${m})">
+              <span class="year-month-name">${moisNoms[m]}</span>
+              ${monthCount > 0 ? `<span class="year-month-badge">${monthCount}</span>` : ''}
+            </div>
+            <div class="year-mini-grid">
+              <div class="year-mini-dow">L</div><div class="year-mini-dow">M</div><div class="year-mini-dow">M</div>
+              <div class="year-mini-dow">J</div><div class="year-mini-dow">V</div><div class="year-mini-dow">S</div><div class="year-mini-dow">D</div>`;
+          for (let e = 0; e < leading; e++) {
+            yearHtml += '<div class="year-mini-day empty"></div>';
+          }
+          for (let dNum = 1; dNum <= daysInM; dNum++) {
+            const dStr = `${yr}-${String(m + 1).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+            const hasEv = (byDay[dStr] || []).length > 0;
+            const cls = [
+              'year-mini-day',
+              hasEv ? 'has-events' : '',
+              dStr === todayStr ? 'today' : '',
+              dStr === agendaCursorDate ? 'selected' : ''
+            ].filter(Boolean).join(' ');
+            yearHtml += `<div class="${cls}" onclick="openDayFromYear('${dStr}')">${dNum}</div>`;
+          }
+          yearHtml += '</div></div>';
+        }
+        yearHtml += '</div>';
+        list.innerHTML = yearHtml;
+        return;
+      }
+
+      // Vue Mois
       if (periodEl) periodEl.textContent = `${moisNoms[cursorD.getMonth()]} ${cursorD.getFullYear()}`;
       const firstOfMonth = new Date(cursorD.getFullYear(), cursorD.getMonth(), 1, 12, 0, 0);
       const lastOfMonth = new Date(cursorD.getFullYear(), cursorD.getMonth() + 1, 0, 12, 0, 0);

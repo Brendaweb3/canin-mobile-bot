@@ -754,16 +754,17 @@ Réponds STRICTEMENT par la lettre unique A, B, C ou D sans commentaire."""
 
     return "B", 60, f"Standard {race or 'Chien'} (Cat. B - 1h)"
 
-def obtenir_evenements_google_calendar_direct():
+def obtenir_evenements_google_calendar_direct(jours: int = 95):
     """Interroge Google Apps Script en temps réel pour obtenir la liste exacte de TOUS les événements dans l'agenda.
     Retourne une liste (potentiellement vide si l'agenda est vide), ou None en cas d'erreur réseau/API."""
     try:
         tz = _get_paris_tz()
         now_p = datetime.now(tz)
         start_iso = now_p.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        end_iso = (now_p + timedelta(days=95)).replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
+        end_iso = (now_p + timedelta(days=jours)).replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
         url = f"{APPS_SCRIPT_URL}?start={urllib.parse.quote(start_iso)}&end={urllib.parse.quote(end_iso)}"
-        resp = requests.get(url, timeout=12)
+        req_timeout = 18 if jours > 120 else 12
+        resp = requests.get(url, timeout=req_timeout)
         if resp.status_code == 200:
             data = resp.json()
             if data.get("status") == "success":
@@ -1621,14 +1622,14 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
         if path_only == "/api/pro/agenda":
             if not self._check_pro_pin():
                 return
-            live = obtenir_evenements_google_calendar_direct()
+            live = obtenir_evenements_google_calendar_direct(jours=366)
             if live is None:
                 self._send_json(503, {"status": "error", "message": "Google Agenda temporairement inaccessible."})
                 return
             tz = _get_paris_tz()
             now_p = datetime.now(tz)
             start_day = now_p.date()
-            end_day = start_day + timedelta(days=90)
+            end_day = start_day + timedelta(days=365)
             events_out = []
             for ev in live:
                 st_iso = ev.get("start", "")

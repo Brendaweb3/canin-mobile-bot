@@ -984,6 +984,50 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertNotRegex(pro_html, r"\bconfirm\(")
         self.assertNotRegex(pro_html, r"onclick='[^']*JSON")
 
+    def test_pro_agenda_365_days_and_year_view(self):
+        import os
+        tz = timezone(timedelta(hours=1))
+        in_300d = (datetime.now(tz) + timedelta(days=300)).replace(hour=10, minute=0, second=0, microsecond=0)
+        in_380d = (datetime.now(tz) + timedelta(days=380)).replace(hour=10, minute=0, second=0, microsecond=0)
+        fake_live = [
+            {
+                "id": "ev_300d",
+                "start": in_300d.isoformat(),
+                "end": (in_300d + timedelta(hours=1)).isoformat(),
+                "title": "10h00 à 11h00\nMilo (Caniche)",
+                "description": "Tél : 0611223344",
+                "calendarName": "CANINS MOBILE",
+            },
+            {
+                "id": "ev_380d",
+                "start": in_380d.isoformat(),
+                "end": (in_380d + timedelta(hours=1)).isoformat(),
+                "title": "10h00 à 11h00\nTropLoin",
+                "description": "",
+                "calendarName": "CANINS MOBILE",
+            },
+        ]
+        h, codes = self._make_get_handler("/api/pro/agenda", pin=ws.PRO_PIN)
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live) as mock_fetch:
+            h.do_GET()
+        mock_fetch.assert_called_once_with(jours=366)
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        ids = [e["id"] for e in res["events"]]
+        self.assertIn("ev_300d", ids)
+        self.assertNotIn("ev_380d", ids)
+
+        base = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(base, "pro.html"), "r", encoding="utf-8") as f:
+            pro_html = f.read()
+        self.assertIn("Agenda en direct (1 an)", pro_html)
+        self.assertIn("view-btn-year", pro_html)
+        self.assertIn("setAgendaView('year')", pro_html)
+        self.assertIn("year-grid", pro_html)
+        self.assertIn("openMonthFromYear", pro_html)
+        self.assertIn("openDayFromYear", pro_html)
+        self.assertNotIn("90 jours", pro_html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
