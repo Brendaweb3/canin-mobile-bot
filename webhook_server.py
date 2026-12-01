@@ -12,11 +12,12 @@ import sys
 import json
 import re
 import base64
+import tempfile
 import requests
 import threading
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 # Reconfiguration UTF-8
 if hasattr(sys.stdout, 'reconfigure'):
@@ -42,15 +43,115 @@ def log(msg: str):
     if len(LOG_BUFFER) > 100:
         LOG_BUFFER.pop(0)
 
-# CLÉS SANCTUARISÉES STRICTES (Forcées pour écraser toute variable Render obsolète)
-BOT_TOKEN = "8901313647:AAFr4Bavv6Vpm4L6vyAl2BWLwqa8lae5S9k"
+# CLÉS SANCTUARISÉES (compatibles variables d'environnement Render)
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "8901313647:AAFr4Bavv6Vpm4L6vyAl2BWLwqa8lae5S9k")
 # Clé active vérifiée 200 OK (KEY_74)
-GEMINI_KEY = base64.b64decode("QVEuQWI4Uk42SUQxNXJxSUlxN2k1aEtheWFsTjJFaGVfWDNHejg2ZG5EYTZoWTN2U0JvTkE=").decode("utf-8")
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyLWORFe9UaSNSlyd82Hyw0ZztpvoQy9rOmQ-SBRUNJftNjfq5WE9dJYiEKT_aF8KHX/exec"
-MACRODROID_WEBHOOK_URL = "https://trigger.macrodroid.com/3243d5a6-d6ff-4738-8ed1-20a2edd05a00/sms_canin"
+GEMINI_KEY = os.environ.get("GEMINI_KEY", base64.b64decode("QVEuQWI4Uk42SUQxNXJxSUlxN2k1aEtheWFsTjJFaGVfWDNHejg2ZG5EYTZoWTN2U0JvTkE=").decode("utf-8"))
+APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL", "https://script.google.com/macros/s/AKfycbyLWORFe9UaSNSlyd82Hyw0ZztpvoQy9rOmQ-SBRUNJftNjfq5WE9dJYiEKT_aF8KHX/exec")
+MACRODROID_WEBHOOK_URL = os.environ.get("MACRODROID_WEBHOOK_URL", "https://trigger.macrodroid.com/3243d5a6-d6ff-4738-8ed1-20a2edd05a00/sms_canin")
 PORT = int(os.environ.get("PORT", 10000))
-RAPPELS_ENVOYES = set()
+RAPPELS_PATH = os.path.join(BASE_DIR, "rappels_envoyes.json")
+
+STATE_LOCK = threading.RLock()
+CLIENTS_LOCK = threading.RLock()
+PENDING_LOCK = threading.Lock()
+APPT_LOCK = threading.Lock()
+RAPPEL_LOCK = threading.Lock()
+
+
+def _atomic_write_json(path: str, data):
+    dir_name = os.path.dirname(path) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=dir_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
+
+
+def _load_rappels_envoyes() -> set:
+    if os.path.exists(RAPPELS_PATH):
+        try:
+            with open(RAPPELS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return set(str(x) for x in data)
+        except Exception:
+            pass
+    return set()
+
+
+def _save_rappels_envoyes():
+    with RAPPEL_LOCK:
+        try:
+            _atomic_write_json(RAPPELS_PATH, sorted(RAPPELS_ENVOYES))
+        except Exception as e:
+            log(f"[SAVE RAPPELS ERROR] : {e}")
+
+
+RAPPELS_ENVOYES = _load_rappels_envoyes()
 ALERTES_CONFLITS_ENVOYEES = set()
+
+
+def _post_apps_script(payload: dict, timeout: int = 20) -> dict:
+    try:
+        resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=timeout)
+    except requests.RequestException as e:
+        log(f"[APPS SCRIPT POST ERROR] : {e}")
+        return {"status": "error", "http_status": 502, "message": f"Erreur réseau Google Apps Script : {e}"}
+    status_code = getattr(resp, "status_code", 200)
+    if isinstance(status_code, int) and status_code != 200:
+        log(f"[APPS SCRIPT POST HTTP {status_code}] {str(getattr(resp, 'text', ''))[:200]}")
+        return {"status": "error", "http_status": 502, "message": f"Google Apps Script HTTP {status_code}"}
+    try:
+        data = resp.json()
+        if not isinstance(data, dict):
+            return {"status": "error", "http_status": 502, "message": "Réponse Google Apps Script invalide."}
+        return data
+    except (ValueError, json.JSONDecodeError) as e:
+        log(f"[APPS SCRIPT POST JSON ERROR] : {e}")
+        return {"status": "error", "http_status": 502, "message": "Réponse non-JSON de Google Apps Script."}
+
+
+def _get_apps_script(params: dict = None, timeout: int = 15) -> dict:
+    try:
+        resp = requests.get(APPS_SCRIPT_URL, params=params, timeout=timeout)
+    except requests.RequestException as e:
+        log(f"[APPS SCRIPT GET ERROR] : {e}")
+        return {"status": "error", "http_status": 502, "message": f"Erreur réseau Google Apps Script : {e}"}
+    status_code = getattr(resp, "status_code", 200)
+    if isinstance(status_code, int) and status_code != 200:
+        log(f"[APPS SCRIPT GET HTTP {status_code}] {str(getattr(resp, 'text', ''))[:200]}")
+        return {"status": "error", "http_status": 502, "message": f"Google Apps Script HTTP {status_code}"}
+    try:
+        data = resp.json()
+        if not isinstance(data, dict):
+            return {"status": "error", "http_status": 502, "message": "Réponse Google Apps Script invalide."}
+        return data
+    except (ValueError, json.JSONDecodeError) as e:
+        log(f"[APPS SCRIPT GET JSON ERROR] : {e}")
+        return {"status": "error", "http_status": 502, "message": "Réponse non-JSON de Google Apps Script."}
+
+
+def _parse_date_time_strict(date_str: str, time_str: str) -> datetime:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str or "") or not re.fullmatch(r"\d{2}:\d{2}", time_str or ""):
+        raise ValueError("Format de date ou d'heure invalide (YYYY-MM-DD et HH:MM requis).")
+    return datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
+
+
+def _parse_hour_safe(time_str: str, default: int = 9) -> int:
+    try:
+        return int(str(time_str or "").strip().split(":")[0][:2])
+    except Exception:
+        return default
 
 def envoyer_sms_macrodroid(tel: str, message: str) -> bool:
     """Envoie un SMS gratuit via MacroDroid (téléphone de Sandrine) uniquement vers un mobile 06/07."""
@@ -145,13 +246,14 @@ def _construire_sms_annulation(nom_animal: str, date_fr: str, heure: str) -> str
     return f"Bonjour ! Votre RDV pour {nom_a} avec Sandrine - La Canin Mobile est bien annulé. À bientôt !"
 
 def _append_history(chat_id: str, role: str, text: str, save: bool = True):
-    if chat_id not in USER_STATES:
-        USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
-    if "historique" not in USER_STATES[chat_id]:
-        USER_STATES[chat_id]["historique"] = []
-    USER_STATES[chat_id]["historique"].append({"role": role, "text": text})
-    if len(USER_STATES[chat_id]["historique"]) > 12:
-        USER_STATES[chat_id]["historique"] = USER_STATES[chat_id]["historique"][-12:]
+    with STATE_LOCK:
+        if chat_id not in USER_STATES:
+            USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
+        if "historique" not in USER_STATES[chat_id]:
+            USER_STATES[chat_id]["historique"] = []
+        USER_STATES[chat_id]["historique"].append({"role": role, "text": text})
+        if len(USER_STATES[chat_id]["historique"]) > 12:
+            USER_STATES[chat_id]["historique"] = USER_STATES[chat_id]["historique"][-12:]
     if save:
         save_states()
 
@@ -216,8 +318,9 @@ if os.path.exists(STATES_PATH):
 
 def save_states():
     try:
-        with open(STATES_PATH, "w", encoding="utf-8") as f:
-            json.dump(USER_STATES, f, ensure_ascii=False, indent=2)
+        with STATE_LOCK:
+            snapshot = json.loads(json.dumps(USER_STATES, ensure_ascii=False))
+        _atomic_write_json(STATES_PATH, snapshot)
     except Exception as e:
         log(f"[SAVE STATES ERROR] : {e}")
 
@@ -226,17 +329,17 @@ CATEGORY_OVERRIDES = {}
 
 def charger_overrides_categories(force: bool = False):
     global CATEGORY_OVERRIDES, CLIENTS_DB
-    if CATEGORY_OVERRIDES and not force:
-        return CATEGORY_OVERRIDES
+    with CLIENTS_LOCK:
+        if CATEGORY_OVERRIDES and not force:
+            return CATEGORY_OVERRIDES
     try:
         import unicodedata
         def _norm_txt(s):
             return "".join(ch for ch in unicodedata.normalize("NFD", (s or "").strip().lower()) if unicodedata.category(ch) != "Mn")
 
-        r = requests.get(f"{APPS_SCRIPT_URL}?action=get_overrides", timeout=10)
-        if r.status_code == 200:
-            data = r.json()
-            if data.get("status") == "success":
+        data = _get_apps_script({"action": "get_overrides"}, timeout=10)
+        if data.get("status") == "success":
+            with CLIENTS_LOCK:
                 if isinstance(data.get("overrides"), dict):
                     CATEGORY_OVERRIDES = data["overrides"]
                 custom_list = data.get("custom_clients", [])
@@ -531,8 +634,8 @@ def load_all_appointments():
 
 def save_all_appointments(appts):
     try:
-        with open(APPOINTMENTS_PATH, "w", encoding="utf-8") as f:
-            json.dump(appts, f, ensure_ascii=False, indent=2)
+        with APPT_LOCK:
+            _atomic_write_json(APPOINTMENTS_PATH, appts)
     except Exception as e:
         log(f"[SAVE APPOINTMENTS ERROR] : {e}")
 
@@ -746,6 +849,7 @@ def _expand_live_events_to_appts(live_events: list, tz) -> list:
                 eff_e = min(dt_e, day_end)
                 dur_calc = max(30, int((eff_e - eff_s).total_seconds() // 60))
                 appts.append({
+                    "id": lev.get("id", ""),
                     "date": cur_d.strftime("%Y-%m-%d"),
                     "time": eff_s.strftime("%H:%M:00"),
                     "duration": dur_calc,
@@ -1048,7 +1152,15 @@ RÈGLE ABSOLUE : Dans REPONDRE, n'affirme JAMAIS avoir modifié, annulé, dépla
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         resp = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=35)
         if resp.status_code == 200:
-            raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            candidates = resp.json().get("candidates") or []
+            if not candidates:
+                log("[ANALYSE ERROR] : Aucun candidate dans la réponse Gemini.")
+                return None
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            if not parts or "text" not in parts[0]:
+                log("[ANALYSE ERROR] : Réponse Gemini sans texte.")
+                return None
+            raw = parts[0]["text"].strip()
             match = re.search(r'\{.*\}', raw, re.DOTALL)
             if match:
                 data = json.loads(match.group(0))
@@ -1074,10 +1186,11 @@ RÈGLE ABSOLUE : Dans REPONDRE, n'affirme JAMAIS avoir modifié, annulé, dépla
                 # Application prioritaire de CATEGORY_OVERRIDES + règles métier (ex: Falco -> Cat. B)
                 nom_eff = data.get("nom_animal", "")
                 race_eff = data.get("race", "")
+                espece_eff = (client.get("espece", "Chien") if client else None) or data.get("espece", "Chien")
                 cat_auto, dur_auto, src_auto = qualifier_categorie_animal(
                     nom_animal=nom_eff,
                     race=race_eff,
-                    espece="Chien"
+                    espece=espece_eff
                 )
                 if "Correction manuelle" in src_auto or not cat_explicite:
                     if "Correction manuelle" in src_auto:
@@ -1098,10 +1211,11 @@ RÈGLE ABSOLUE : Dans REPONDRE, n'affirme JAMAIS avoir modifié, annulé, dépla
 
             elif data.get("action") == "CREER_CLIENT":
                 if not data.get("categorie"):
+                    espece_eff = (client.get("espece", "Chien") if client else None) or data.get("espece", "Chien")
                     cat_auto, _, _ = qualifier_categorie_animal(
                         nom_animal=data.get("nom_animal", ""),
                         race=data.get("race", ""),
-                        espece="Chien"
+                        espece=espece_eff
                     )
                     data["categorie"] = cat_auto
                     
@@ -1115,11 +1229,11 @@ def process_message(msg):
     date_du_jour = get_date_du_jour_fr()
     
     with TelegramTypingAction(chat_id, "typing"):
-        if chat_id not in USER_STATES:
-            USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
-            
-        if "historique" not in USER_STATES[chat_id]:
-            USER_STATES[chat_id]["historique"] = []
+        with STATE_LOCK:
+            if chat_id not in USER_STATES:
+                USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
+            if "historique" not in USER_STATES[chat_id]:
+                USER_STATES[chat_id]["historique"] = []
             
         texte = ""
         is_voice = False
@@ -1135,34 +1249,38 @@ def process_message(msg):
         if not texte: return
 
         if texte.lower() in ["/reset", "reset", "/clear"]:
-            USER_STATES[chat_id]["historique"] = []
-            for aid in [k for k, v in PENDING_ACTIONS.items() if v.get("chat_id") == chat_id]:
-                PENDING_ACTIONS.pop(aid, None)
+            with STATE_LOCK:
+                USER_STATES[chat_id]["historique"] = []
+            with PENDING_LOCK:
+                for aid in [k for k, v in PENDING_ACTIONS.items() if v.get("chat_id") == chat_id]:
+                    PENDING_ACTIONS.pop(aid, None)
             save_states()
             send_telegram_message(chat_id, "🔄 Mémoire de la conversation remise à zéro ! Que souhaites-tu faire ?")
             return
         
         # Salutation UNIQUEMENT si c'est la toute première interaction du jour
         salutation = ""
-        if USER_STATES[chat_id].get("last_greeted_date") != date_du_jour:
-            salutation = f"Bonjour Sandrine, nous sommes le **{date_du_jour}**. Que puis-je faire pour toi ? Je suis prêt à prendre des rendez-vous.\n\n"
-            USER_STATES[chat_id]["last_greeted_date"] = date_du_jour
+        need_save_greet = False
+        with STATE_LOCK:
+            if USER_STATES[chat_id].get("last_greeted_date") != date_du_jour:
+                salutation = f"Bonjour Sandrine, nous sommes le **{date_du_jour}**. Que puis-je faire pour toi ? Je suis prêt à prendre des rendez-vous.\n\n"
+                USER_STATES[chat_id]["last_greeted_date"] = date_du_jour
+                need_save_greet = True
+            hist_snapshot = list(USER_STATES[chat_id]["historique"])
+        if need_save_greet:
             save_states()
             
         # Détection client dans le texte courant ou dans l'historique récent
         client_rec = trouver_client_dans_base(texte)
         if not client_rec:
-            for h in reversed(USER_STATES[chat_id]["historique"][-4:]):
+            for h in reversed(hist_snapshot[-4:]):
                 client_rec = trouver_client_dans_base(h.get("text", ""))
                 if client_rec: break
                 
-        analyse = traiter_instruction_avec_memoire(texte, USER_STATES[chat_id]["historique"], client_rec)
+        analyse = traiter_instruction_avec_memoire(texte, hist_snapshot, client_rec)
         
         # Historique de dialogue
-        USER_STATES[chat_id]["historique"].append({"role": "user", "text": texte})
-        if len(USER_STATES[chat_id]["historique"]) > 12:
-            USER_STATES[chat_id]["historique"] = USER_STATES[chat_id]["historique"][-12:]
-        save_states()
+        _append_history(chat_id, "user", texte, save=True)
         
         # Préfixe si message vocal pour afficher ce qui a été compris
         vocal_tag = f"🎙️ _« {texte} »_\n\n" if is_voice else ""
@@ -1264,7 +1382,8 @@ def process_message(msg):
         if action in ["DEPLACER", "ANNULER", "CORRIGER_CATEGORIE", "CREER_CLIENT"]:
             import uuid
             act_id = uuid.uuid4().hex[:10]
-            PENDING_ACTIONS[act_id] = {"chat_id": chat_id, "analyse": analyse}
+            with PENDING_LOCK:
+                PENDING_ACTIONS[act_id] = {"chat_id": chat_id, "analyse": analyse}
 
             if action == "DEPLACER":
                 resume = (
@@ -1349,8 +1468,8 @@ def obtenir_tous_les_creneaux_disponibles(secteur: str, duree_minutes: int, cat:
             cat_c_count = sum(1 for a in day_appts if "cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90)
 
             if not (cat == "D" and cat_d_count >= 1) and not (cat == "C" and cat_c_count >= 2):
-                cat_c_matin = sum(1 for a in day_appts if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and int(a.get("time", "09:00:00")[:2]) < 13)
-                cat_c_aprem = sum(1 for a in day_appts if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and int(a.get("time", "09:00:00")[:2]) >= 13)
+                cat_c_matin = sum(1 for a in day_appts if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and _parse_hour_safe(a.get("time")) < 13)
+                cat_c_aprem = sum(1 for a in day_appts if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and _parse_hour_safe(a.get("time")) >= 13)
 
                 occupied = []
                 for a in day_appts:
@@ -1416,21 +1535,35 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _check_pro_pin_or_query(self, qs: dict) -> bool:
+        pin = (self.headers.get("X-Pro-Pin") or (qs.get("pin", [""])[0] if qs else "") or "").strip()
+        if pin != PRO_PIN:
+            self._send_json(401, {"status": "error", "message": "Code PIN incorrect."})
+            return False
+        return True
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path_only = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path_only == "/health":
+            with CLIENTS_LOCK:
+                nb_clients = len(CLIENTS_DB)
+                nb_ov = len(CATEGORY_OVERRIDES)
+            with PENDING_LOCK:
+                nb_pend = len(PENDING_ACTIONS)
             self._send_json(200, {
                 "status": "ok",
-                "clients_db": len(CLIENTS_DB),
-                "category_overrides": len(CATEGORY_OVERRIDES),
-                "pending_actions": len(PENDING_ACTIONS)
+                "clients_db": nb_clients,
+                "category_overrides": nb_ov,
+                "pending_actions": nb_pend
             })
             return
 
         if path_only == "/logs":
+            if not self._check_pro_pin_or_query(qs):
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
@@ -1460,11 +1593,13 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
             q_raw = (qs.get("q", [""])[0] or "").strip()
             q_norm = _n_pro(q_raw)
             q_digits = re.sub(r"\D", "", q_raw)
+            with CLIENTS_LOCK:
+                clients_snapshot = list(CLIENTS_DB)
             if not q_norm:
-                matches = list(reversed(CLIENTS_DB))[:50]
+                matches = list(reversed(clients_snapshot))[:50]
             else:
                 matches = []
-                for c in reversed(CLIENTS_DB):
+                for c in reversed(clients_snapshot):
                     hay = " ".join([
                         _n_pro(c.get("nom_animal", "")),
                         _n_pro(c.get("nom_maitre", "")),
@@ -1477,7 +1612,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         matches.append(c)
             self._send_json(200, {
                 "status": "success",
-                "total": len(CLIENTS_DB),
+                "total": len(clients_snapshot),
                 "count": len(matches),
                 "clients": matches[:50]
             })
@@ -1503,7 +1638,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                 try:
                     dt_s = datetime.fromisoformat(st_iso.replace("Z", "+00:00")).astimezone(tz)
                     dt_e = datetime.fromisoformat(end_iso.replace("Z", "+00:00")).astimezone(tz) if end_iso else (dt_s + timedelta(minutes=60))
-                    if dt_s.date() < start_day or dt_s.date() > end_day:
+                    if dt_e.date() < start_day or dt_s.date() > end_day:
                         continue
                     d_str = dt_s.strftime("%Y-%m-%d")
                     dur_m = max(15, int((dt_e - dt_s).total_seconds() // 60))
@@ -1516,6 +1651,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         "heure_debut": dt_s.strftime("%H:%M"),
                         "heure_fin": dt_e.strftime("%H:%M"),
                         "duree_minutes": dur_m,
+                        "allDay": bool(ev.get("allDay", False)),
                         "title": titre,
                         "description": desc,
                         "telephone": _resoudre_telephone_evenement(titre, desc),
@@ -1549,223 +1685,258 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            content_length = int(self.headers.get("Content-Length", 0))
+            path_only = urllib.parse.urlparse(self.path).path
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                content_length = int(raw_len)
+            except ValueError:
+                self._send_json(400, {"status": "error", "message": "Content-Length invalide."})
+                return
+            if content_length < 0 or content_length > 2_000_000:
+                self._send_json(413, {"status": "error", "message": "Corps de requête trop volumineux."})
+                return
             post_data = self.rfile.read(content_length)
 
             # Routes API Pro (Mini-App Sandrine)
-            if self.path == "/api/pro/client/save":
+            if path_only == "/api/pro/client/save":
                 if not self._check_pro_pin():
                     return
-                payload = json.loads(post_data.decode("utf-8"))
-                nom_a = (payload.get("nom_animal") or "").strip()
-                if not nom_a:
-                    self._send_json(400, {"status": "error", "message": "Le nom de l'animal est obligatoire."})
-                    return
-                nom_m = (payload.get("nom_maitre") or "Non précisé").strip()
-                esp = (payload.get("espece") or "Chien").strip()
-                race = (payload.get("race") or "Non précisée").strip()
-                cat = (payload.get("cat") or payload.get("categorie") or "B").upper()
-                if cat not in ["A", "B", "C", "D"]:
-                    cat = "B"
-                sec = (payload.get("secteur") or "Urrugne").strip()
-                tel = (payload.get("telephone") or payload.get("tel") or "").strip()
-                cid = (payload.get("id") or "").strip()
-
-                r_save = requests.post(APPS_SCRIPT_URL, json={
-                    "action": "save_client",
-                    "nom_maitre": nom_m,
-                    "nom_animal": nom_a,
-                    "espece": esp,
-                    "race": race,
-                    "cat": cat,
-                    "telephone": tel,
-                    "secteur": sec,
-                }, timeout=20).json()
-                if r_save.get("status") != "success":
-                    self._send_json(200, {"status": "error", "message": r_save.get("message", "Erreur sauvegarde Google.")})
-                    return
-
                 try:
-                    requests.post(APPS_SCRIPT_URL, json={
+                    payload = json.loads(post_data.decode("utf-8"))
+                    nom_a = (payload.get("nom_animal") or "").strip()
+                    if not nom_a:
+                        self._send_json(400, {"status": "error", "message": "Le nom de l'animal est obligatoire."})
+                        return
+                    nom_m = (payload.get("nom_maitre") or "Non précisé").strip()
+                    esp = (payload.get("espece") or "Chien").strip()
+                    race = (payload.get("race") or "Non précisée").strip()
+                    cat = (payload.get("cat") or payload.get("categorie") or "B").upper()
+                    if cat not in ["A", "B", "C", "D"]:
+                        cat = "B"
+                    sec = (payload.get("secteur") or "Urrugne").strip()
+                    tel = (payload.get("telephone") or payload.get("tel") or "").strip()
+                    cid = (payload.get("id") or "").strip()
+
+                    r_save = _post_apps_script({
+                        "action": "save_client",
+                        "id": cid,
+                        "nom_maitre": nom_m,
+                        "nom_animal": nom_a,
+                        "espece": esp,
+                        "race": race,
+                        "cat": cat,
+                        "telephone": tel,
+                        "secteur": sec,
+                    }, timeout=20)
+                    if r_save.get("status") != "success":
+                        http_code = r_save.get("http_status", 200)
+                        self._send_json(http_code, {"status": "error", "message": r_save.get("message", "Erreur sauvegarde Google.")})
+                        return
+
+                    _post_apps_script({
                         "action": "update_category",
                         "nom_animal": nom_a,
                         "categorie": cat,
                         "race": race,
                         "nom_maitre": nom_m,
                     }, timeout=15)
-                except Exception:
-                    pass
 
-                import unicodedata
-                def _n_sv(s):
-                    return "".join(ch for ch in unicodedata.normalize("NFD", (s or "").strip().lower()) if unicodedata.category(ch) != "Mn")
+                    import unicodedata
+                    def _n_sv(s):
+                        return "".join(ch for ch in unicodedata.normalize("NFD", (s or "").strip().lower()) if unicodedata.category(ch) != "Mn")
 
-                saved_client = r_save.get("client") if isinstance(r_save.get("client"), dict) else {}
-                if cid:
-                    saved_client["id"] = cid
-                saved_client.setdefault("nom_maitre", nom_m)
-                saved_client.setdefault("nom_animal", nom_a)
-                saved_client.setdefault("espece", esp)
-                saved_client.setdefault("race", race)
-                saved_client["cat"] = cat
-                saved_client["duree"] = {"A": "0h30", "B": "1h00", "C": "1h30", "D": "2h00"}.get(cat, "1h00")
-                saved_client["secteur"] = sec
-                saved_client["tel"] = tel
-                saved_client["tels_clean"] = [re.sub(r"\D", "", tel)] if tel else []
+                    saved_client = r_save.get("client") if isinstance(r_save.get("client"), dict) else {}
+                    if cid:
+                        saved_client["id"] = cid
+                    saved_client.setdefault("nom_maitre", nom_m)
+                    saved_client.setdefault("nom_animal", nom_a)
+                    saved_client.setdefault("espece", esp)
+                    saved_client.setdefault("race", race)
+                    saved_client["cat"] = cat
+                    saved_client["duree"] = {"A": "0h30", "B": "1h00", "C": "1h30", "D": "2h00"}.get(cat, "1h00")
+                    saved_client["secteur"] = sec
+                    saved_client["tel"] = tel
+                    saved_client["tels_clean"] = [re.sub(r"\D", "", tel)] if tel else []
 
-                matched_idx = None
-                for idx, ex in enumerate(CLIENTS_DB):
-                    if cid and ex.get("id") == cid:
-                        matched_idx = idx
-                        break
-                    if _n_sv(ex.get("nom_animal", "")) == _n_sv(nom_a) and _n_sv(ex.get("nom_maitre", "")) == _n_sv(nom_m):
-                        matched_idx = idx
-                        break
-                if matched_idx is not None:
-                    CLIENTS_DB[matched_idx].update(saved_client)
-                    saved_client = CLIENTS_DB[matched_idx]
-                else:
-                    CLIENTS_DB.append(saved_client)
+                    with CLIENTS_LOCK:
+                        matched_idx = None
+                        for idx, ex in enumerate(CLIENTS_DB):
+                            if cid and ex.get("id") == cid:
+                                matched_idx = idx
+                                break
+                            if _n_sv(ex.get("nom_animal", "")) == _n_sv(nom_a) and _n_sv(ex.get("nom_maitre", "")) == _n_sv(nom_m):
+                                matched_idx = idx
+                                break
+                        if matched_idx is not None:
+                            CLIENTS_DB[matched_idx].update(saved_client)
+                            saved_client = CLIENTS_DB[matched_idx]
+                        else:
+                            CLIENTS_DB.append(saved_client)
 
-                k_ov = _n_sv(nom_a)
-                if k_ov:
-                    CATEGORY_OVERRIDES[k_ov] = {
-                        "nom_animal": nom_a,
-                        "cat": cat,
-                        "race": race,
-                        "nom_maitre": nom_m,
-                    }
+                        k_ov = _n_sv(nom_a)
+                        if k_ov:
+                            CATEGORY_OVERRIDES[k_ov] = {
+                                "nom_animal": nom_a,
+                                "cat": cat,
+                                "race": race,
+                                "nom_maitre": nom_m,
+                            }
 
-                self._send_json(200, {
-                    "status": "success",
-                    "client": saved_client,
-                    "message": r_save.get("message", "Fiche enregistrée !")
-                })
-                return
-
-            if self.path == "/api/pro/rdv/creer":
-                if not self._check_pro_pin():
-                    return
-                payload = json.loads(post_data.decode("utf-8"))
-                nom_a = (payload.get("nom_animal") or "").strip()
-                date_p = (payload.get("date_proposee") or "").strip()
-                heure = (payload.get("heure_debut") or "").strip()
-                if not nom_a or not date_p or not heure:
-                    self._send_json(400, {"status": "error", "message": "Animal, date et heure sont obligatoires."})
-                    return
-                nom_m = (payload.get("nom_maitre") or "").strip()
-                race = (payload.get("race") or "").strip()
-                tel = (payload.get("telephone") or "").strip()
-                cat = (payload.get("categorie") or "B").upper()
-                dur = int(payload.get("duree_minutes") or _duree_par_cat(cat))
-                sec = (payload.get("secteur") or deduire_secteur_par_date(date_p)).strip()
-                envoyer_sms = bool(payload.get("envoyer_sms", True))
-
-                res_gcal = inscrire_dans_google_calendar({
-                    "nom_animal": nom_a,
-                    "nom_maitre": nom_m,
-                    "race": race,
-                    "telephone": tel,
-                    "date_proposee": date_p,
-                    "heure_debut": heure,
-                    "categorie": cat,
-                    "duree_minutes": dur,
-                    "secteur": sec,
-                    "source": "telegram",
-                })
-                if not res_gcal.get("ok"):
                     self._send_json(200, {
-                        "status": "error",
-                        "message": res_gcal.get("message", "Créneau déjà occupé dans Google Agenda.")
+                        "status": "success",
+                        "client": saved_client,
+                        "message": r_save.get("message", "Fiche enregistrée !")
                     })
-                    return
-
-                if envoyer_sms and tel:
-                    date_fr, heure_fr = _formater_date_heure_fr(date_p, heure)
-                    lieu_exact = "Maison des Associations (Kixoenea)" if "urrugne" in sec.lower() else "À côté du Garage Renault"
-                    sms_txt = (
-                        f"Bonjour ! Votre RDV pour {nom_a} est confirmé le {date_fr or date_p} à {heure_fr or heure.replace(':', 'h')} "
-                        f"({lieu_exact}, {sec}). Un contretemps ? Prévenir 24h avant en un clic libère la place pour un autre animal et nous permet de vous replacer sereinement : "
-                        f"https://canin-mobile-bot.onrender.com/reserver#annuler — Sandrine, La Canin Mobile"
-                    )
-                    threading.Thread(target=envoyer_sms_macrodroid, args=(tel, sms_txt), daemon=True).start()
-
-                self._send_json(200, {
-                    "status": "success",
-                    "eventId": res_gcal.get("eventId", ""),
-                    "message": "Rendez-vous inscrit dans Google Agenda !"
-                })
+                except Exception as e_pro:
+                    log(f"[PRO CLIENT SAVE ERROR] : {e_pro}")
+                    self._send_json(500, {"status": "error", "message": str(e_pro)})
                 return
 
-            if self.path == "/api/pro/rdv/deplacer":
+            if path_only == "/api/pro/rdv/creer":
                 if not self._check_pro_pin():
                     return
-                payload = json.loads(post_data.decode("utf-8"))
-                new_date = (payload.get("new_date") or "").strip()
-                new_heure = (payload.get("new_heure") or "").strip()
-                if not new_date or not new_heure:
-                    self._send_json(400, {"status": "error", "message": "Nouvelle date et heure requises."})
-                    return
-                dur = int(payload.get("duree_minutes") or 60)
-                start_dt = datetime.strptime(f"{new_date} {new_heure}", "%Y-%m-%d %H:%M")
-                end_dt = start_dt + timedelta(minutes=dur)
-                tz_p = _get_paris_tz()
-                tel = (payload.get("telephone") or "").strip()
-                nom_a = (payload.get("nom_animal") or "").strip()
-                envoyer_sms = bool(payload.get("envoyer_sms", False))
+                try:
+                    payload = json.loads(post_data.decode("utf-8"))
+                    nom_a = (payload.get("nom_animal") or "").strip()
+                    date_p = (payload.get("date_proposee") or "").strip()
+                    heure = (payload.get("heure_debut") or "").strip()
+                    if not nom_a or not date_p or not heure:
+                        self._send_json(400, {"status": "error", "message": "Animal, date et heure sont obligatoires."})
+                        return
+                    nom_m = (payload.get("nom_maitre") or "").strip()
+                    race = (payload.get("race") or "").strip()
+                    tel = (payload.get("telephone") or "").strip()
+                    cat = (payload.get("categorie") or "B").upper()
+                    dur = int(payload.get("duree_minutes") or _duree_par_cat(cat))
+                    sec = (payload.get("secteur") or deduire_secteur_par_date(date_p)).strip()
+                    envoyer_sms = bool(payload.get("envoyer_sms", True))
 
-                r_mv = requests.post(APPS_SCRIPT_URL, json={
-                    "action": "move",
-                    "eventId": payload.get("eventId", ""),
-                    "nom_animal": nom_a,
-                    "nom_maitre": payload.get("nom_maitre", ""),
-                    "telephone": tel,
-                    "old_date": payload.get("old_date", ""),
-                    "new_start": start_dt.replace(tzinfo=tz_p).isoformat(),
-                    "new_end": end_dt.replace(tzinfo=tz_p).isoformat(),
-                }, timeout=20).json()
-                log(f"[PRO DEPLACER] {nom_a} ({payload.get('old_date','')} -> {new_date} {new_heure}) -> {r_mv.get('status')}")
-                if r_mv.get("status") == "success" and envoyer_sms and tel:
-                    date_fr, heure_fr = _formater_date_heure_fr(new_date, new_heure)
-                    sec = deduire_secteur_par_date(new_date)
-                    lieu_exact = "Maison des Associations (Kixoenea)" if "urrugne" in sec.lower() else "À côté du Garage Renault"
-                    sms_mv = (
-                        f"Bonjour ! Votre RDV pour {nom_a or 'votre animal'} a bien été déplacé au {date_fr or new_date} à {heure_fr or new_heure} "
-                        f"({lieu_exact}, {sec}). À très vite ! Sandrine - La Canin Mobile"
-                    )
-                    threading.Thread(target=envoyer_sms_macrodroid, args=(tel, sms_mv), daemon=True).start()
-                self._send_json(200, r_mv)
+                    res_gcal = inscrire_dans_google_calendar({
+                        "nom_animal": nom_a,
+                        "nom_maitre": nom_m,
+                        "race": race,
+                        "telephone": tel,
+                        "date_proposee": date_p,
+                        "heure_debut": heure,
+                        "categorie": cat,
+                        "duree_minutes": dur,
+                        "secteur": sec,
+                        "source": "telegram",
+                    })
+                    if not res_gcal.get("ok"):
+                        self._send_json(200, {
+                            "status": "error",
+                            "message": res_gcal.get("message", "Créneau déjà occupé dans Google Agenda.")
+                        })
+                        return
+
+                    if envoyer_sms and tel:
+                        date_fr, heure_fr = _formater_date_heure_fr(date_p, heure)
+                        lieu_exact = "Maison des Associations (Kixoenea)" if "urrugne" in sec.lower() else "À côté du Garage Renault"
+                        sms_txt = (
+                            f"Bonjour ! Votre RDV pour {nom_a} est confirmé le {date_fr or date_p} à {heure_fr or heure.replace(':', 'h')} "
+                            f"({lieu_exact}, {sec}). Un contretemps ? Prévenir 24h avant en un clic libère la place pour un autre animal et nous permet de vous replacer sereinement : "
+                            f"https://canin-mobile-bot.onrender.com/reserver#annuler — Sandrine, La Canin Mobile"
+                        )
+                        threading.Thread(target=envoyer_sms_macrodroid, args=(tel, sms_txt), daemon=True).start()
+
+                    self._send_json(200, {
+                        "status": "success",
+                        "eventId": res_gcal.get("eventId", ""),
+                        "message": "Rendez-vous inscrit dans Google Agenda !"
+                    })
+                except Exception as e_pro:
+                    log(f"[PRO RDV CREER ERROR] : {e_pro}")
+                    self._send_json(500, {"status": "error", "message": str(e_pro)})
                 return
 
-            if self.path == "/api/pro/rdv/annuler":
+            if path_only == "/api/pro/rdv/deplacer":
                 if not self._check_pro_pin():
                     return
-                payload = json.loads(post_data.decode("utf-8"))
-                nom_a = (payload.get("nom_animal") or "").strip()
-                tel = (payload.get("telephone") or "").strip()
-                date_ev = (payload.get("date") or "").strip()
-                envoyer_sms = bool(payload.get("envoyer_sms", False))
+                try:
+                    payload = json.loads(post_data.decode("utf-8"))
+                    new_date = (payload.get("new_date") or "").strip()
+                    new_heure = (payload.get("new_heure") or "").strip()
+                    if not new_date or not new_heure:
+                        self._send_json(400, {"status": "error", "message": "Nouvelle date et heure requises."})
+                        return
+                    try:
+                        start_dt = _parse_date_time_strict(new_date, new_heure)
+                    except ValueError as ve:
+                        self._send_json(400, {"status": "error", "message": str(ve)})
+                        return
+                    dur = int(payload.get("duree_minutes") or 60)
+                    end_dt = start_dt + timedelta(minutes=dur)
+                    tz_p = _get_paris_tz()
+                    tel = (payload.get("telephone") or "").strip()
+                    nom_a = (payload.get("nom_animal") or "").strip()
+                    envoyer_sms = bool(payload.get("envoyer_sms", False))
 
-                r_del = requests.post(APPS_SCRIPT_URL, json={
-                    "action": "delete",
-                    "eventId": payload.get("eventId", ""),
-                    "nom_animal": nom_a,
-                    "nom_maitre": payload.get("nom_maitre", ""),
-                    "telephone": tel,
-                    "date": date_ev,
-                }, timeout=20).json()
-                log(f"[PRO ANNULER] {nom_a} ({date_ev}) id={payload.get('eventId','')} -> {r_del.get('status')} | {r_del.get('message','')}")
-                if r_del.get("status") == "success" and envoyer_sms:
-                    tel_sms = _extraire_mobile_fr(r_del.get("description", ""), tel)
-                    if tel_sms:
-                        date_fr, heure_fr = _formater_date_heure_fr(r_del.get("start") or date_ev)
-                        sms_ann = _construire_sms_annulation(nom_a or "votre animal", date_fr, heure_fr)
-                        threading.Thread(target=envoyer_sms_macrodroid, args=(tel_sms, sms_ann), daemon=True).start()
-                self._send_json(200, r_del)
+                    r_mv = _post_apps_script({
+                        "action": "move",
+                        "eventId": payload.get("eventId", ""),
+                        "nom_animal": nom_a,
+                        "nom_maitre": payload.get("nom_maitre", ""),
+                        "telephone": tel,
+                        "old_date": payload.get("old_date", ""),
+                        "new_start": start_dt.replace(tzinfo=tz_p).isoformat(),
+                        "new_end": end_dt.replace(tzinfo=tz_p).isoformat(),
+                    }, timeout=20)
+                    log(f"[PRO DEPLACER] {nom_a} ({payload.get('old_date','')} -> {new_date} {new_heure}) -> {r_mv.get('status')}")
+                    if r_mv.get("http_status") == 502:
+                        self._send_json(502, {"status": "error", "message": r_mv.get("message", "Erreur Google Apps Script.")})
+                        return
+                    if r_mv.get("status") == "success" and envoyer_sms and tel:
+                        date_fr, heure_fr = _formater_date_heure_fr(new_date, new_heure)
+                        sec = deduire_secteur_par_date(new_date)
+                        lieu_exact = "Maison des Associations (Kixoenea)" if "urrugne" in sec.lower() else "À côté du Garage Renault"
+                        sms_mv = (
+                            f"Bonjour ! Votre RDV pour {nom_a or 'votre animal'} a bien été déplacé au {date_fr or new_date} à {heure_fr or new_heure} "
+                            f"({lieu_exact}, {sec}). À très vite ! Sandrine - La Canin Mobile"
+                        )
+                        threading.Thread(target=envoyer_sms_macrodroid, args=(tel, sms_mv), daemon=True).start()
+                    self._send_json(200, r_mv)
+                except Exception as e_pro:
+                    log(f"[PRO RDV DEPLACER ERROR] : {e_pro}")
+                    self._send_json(500, {"status": "error", "message": str(e_pro)})
+                return
+
+            if path_only == "/api/pro/rdv/annuler":
+                if not self._check_pro_pin():
+                    return
+                try:
+                    payload = json.loads(post_data.decode("utf-8"))
+                    nom_a = (payload.get("nom_animal") or "").strip()
+                    tel = (payload.get("telephone") or "").strip()
+                    date_ev = (payload.get("date") or "").strip()
+                    envoyer_sms = bool(payload.get("envoyer_sms", False))
+
+                    r_del = _post_apps_script({
+                        "action": "delete",
+                        "eventId": payload.get("eventId", ""),
+                        "nom_animal": nom_a,
+                        "nom_maitre": payload.get("nom_maitre", ""),
+                        "telephone": tel,
+                        "date": date_ev,
+                    }, timeout=20)
+                    log(f"[PRO ANNULER] {nom_a} ({date_ev}) id={payload.get('eventId','')} -> {r_del.get('status')} | {r_del.get('message','')}")
+                    if r_del.get("http_status") == 502:
+                        self._send_json(502, {"status": "error", "message": r_del.get("message", "Erreur Google Apps Script.")})
+                        return
+                    if r_del.get("status") == "success" and envoyer_sms:
+                        tel_sms = _extraire_mobile_fr(r_del.get("description", ""), tel)
+                        if tel_sms:
+                            date_fr, heure_fr = _formater_date_heure_fr(r_del.get("start") or date_ev)
+                            sms_ann = _construire_sms_annulation(nom_a or "votre animal", date_fr, heure_fr)
+                            threading.Thread(target=envoyer_sms_macrodroid, args=(tel_sms, sms_ann), daemon=True).start()
+                    self._send_json(200, r_del)
+                except Exception as e_pro:
+                    log(f"[PRO RDV ANNULER ERROR] : {e_pro}")
+                    self._send_json(500, {"status": "error", "message": str(e_pro)})
                 return
 
             # Route API : Liste des créneaux pour le calendrier de réservation
-            if self.path == "/api/creneaux_disponibles":
+            if path_only == "/api/creneaux_disponibles":
                 try:
                     payload = json.loads(post_data.decode("utf-8"))
                     sec = payload.get("secteur", "Urrugne")
@@ -1799,7 +1970,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     return
 
             # 1. Route API de réservation web directe (Attribution ferme et directe dans l'agenda)
-            if self.path == "/api/reserver":
+            if path_only == "/api/reserver":
                 try:
                     payload = json.loads(post_data.decode("utf-8"))
                     nom_a = payload.get("nom_animal", "Animal").strip()
@@ -1817,14 +1988,75 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     # 2. Choix du client ou premier créneau disponible
                     date_choisie = payload.get("date_choisie", "").strip()
                     heure_choisie = payload.get("heure_choisie", "").strip()
+                    live_evs = None
 
-                    if date_choisie and heure_choisie:
+                    if date_choisie or heure_choisie:
+                        try:
+                            dt_obj = _parse_date_time_strict(date_choisie, heure_choisie)
+                        except ValueError as ve:
+                            self._send_json(400, {"status": "error", "message": str(ve)})
+                            return
                         date_str = date_choisie
                         heure_str = heure_choisie
-                        try:
-                            dt_obj = datetime.strptime(date_str, "%Y-%m-%d")
-                        except Exception:
-                            dt_obj = datetime.now()
+
+                        # Validation métier stricte contre Google Agenda en direct
+                        live_evs = obtenir_evenements_google_calendar_direct()
+                        if live_evs is None:
+                            self._send_json(503, {
+                                "status": "error",
+                                "message": "Impossible de vérifier l'agenda Google en direct. Merci de réessayer dans quelques secondes."
+                            })
+                            return
+
+                        valid_weekdays = [1, 2, 5] if "urrugne" in sec.lower() else [3, 4]
+                        if dt_obj.weekday() not in valid_weekdays:
+                            self._send_json(200, {
+                                "status": "error",
+                                "message": "Ce créneau n'est plus disponible : le jour choisi ne correspond pas à la tournée de ce secteur."
+                            })
+                            return
+
+                        s_min = dt_obj.hour * 60 + dt_obj.minute
+                        e_min = s_min + dur
+                        is_matin = (s_min >= 540 and e_min <= 780)
+                        is_aprem = (s_min >= 840 and e_min <= 1080)
+                        if not (is_matin or is_aprem):
+                            self._send_json(200, {
+                                "status": "error",
+                                "message": "Ce créneau n'est plus disponible : hors horaires d'ouverture (09h-13h ou 14h-18h)."
+                            })
+                            return
+
+                        tz_p = _get_paris_tz()
+                        appts_day = [a for a in _expand_live_events_to_appts(live_evs, tz_p) if a.get("date") == date_str]
+                        cat_d_cnt = sum(1 for a in appts_day if "cat. d" in a.get("description", "").lower() or a.get("duration", 0) >= 120)
+                        cat_c_cnt = sum(1 for a in appts_day if "cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90)
+                        cat_c_mat = sum(1 for a in appts_day if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and _parse_hour_safe(a.get("time")) < 13)
+                        cat_c_apr = sum(1 for a in appts_day if ("cat. c" in a.get("description", "").lower() or a.get("duration", 0) == 90) and _parse_hour_safe(a.get("time")) >= 13)
+
+                        if (cat == "D" and cat_d_cnt >= 1) or (cat == "C" and (cat_c_cnt >= 2 or (is_matin and cat_c_mat >= 1) or (is_aprem and cat_c_apr >= 1))):
+                            self._send_json(200, {
+                                "status": "error",
+                                "message": "Ce créneau n'est plus disponible (quota journalier atteint pour ce gabarit)."
+                            })
+                            return
+
+                        excl_id = payload.get("existing_event_id", "") if payload.get("doublon_decision", "").strip() == "replace" else ""
+                        for a in appts_day:
+                            if excl_id and a.get("id") == excl_id:
+                                continue
+                            try:
+                                ah, am = map(int, a.get("time", "09:00:00")[:5].split(":"))
+                                occ_s = ah * 60 + am
+                                occ_e = occ_s + int(a.get("duration", 60))
+                                if not (e_min <= occ_s or s_min >= occ_e):
+                                    self._send_json(200, {
+                                        "status": "error",
+                                        "message": "Ce créneau n'est plus disponible (déjà réservé dans l'agenda)."
+                                    })
+                                    return
+                            except Exception:
+                                pass
                     else:
                         date_str, heure_str, dt_obj = trouver_premier_creneau_disponible(sec, dur, cat)
                         if not date_str:
@@ -1851,7 +2083,8 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         tel_digits = re.sub(r"\D", "", tel)
                         paris_tz = _get_paris_tz()
                         today_d = datetime.now(paris_tz).date()
-                        live_evs = obtenir_evenements_google_calendar_direct()
+                        if live_evs is None:
+                            live_evs = obtenir_evenements_google_calendar_direct()
                         if live_evs is None:
                             self.send_response(503)
                             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1904,7 +2137,11 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
 
                     # 2ter. Si le client a choisi de DÉPLACER son rendez-vous existant vers le nouveau créneau
                     if doublon_decision == "replace":
-                        start_dt_new = datetime.strptime(f"{date_str} {heure_str}", "%Y-%m-%d %H:%M")
+                        try:
+                            start_dt_new = _parse_date_time_strict(date_str, heure_str)
+                        except ValueError as ve:
+                            self._send_json(400, {"status": "error", "message": str(ve)})
+                            return
                         end_dt_new = start_dt_new + timedelta(minutes=dur)
                         h_f = start_dt_new.strftime("%Hh%M")
                         end_h_f = end_dt_new.strftime("%Hh%M")
@@ -1923,7 +2160,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                             "new_end": end_dt_new.replace(tzinfo=tz_p).isoformat(),
                             "new_title": new_title_str
                         }
-                        r_mv = requests.post(APPS_SCRIPT_URL, json=move_payload, timeout=20).json()
+                        r_mv = _post_apps_script(move_payload, timeout=20)
                         if r_mv.get("status") == "success":
                             alert_mv = (
                                 f"🔄 *RENDEZ-VOUS DÉPLACÉ PAR LE CLIENT*\n\n"
@@ -2036,7 +2273,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     return
 
             # 2. Route API d'annulation par courtoisie
-            if self.path == "/api/annuler":
+            if path_only == "/api/annuler":
                 try:
                     payload = json.loads(post_data.decode("utf-8"))
                     tel = payload.get("telephone", "").replace(" ", "").replace(".", "")
@@ -2044,19 +2281,13 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     nom_a = nom_a_raw.lower()
 
                     # 1. Suppression RÉELLE et directe dans Google Calendar via Apps Script
-                    r_del_json = {}
-                    try:
-                        del_payload = {
-                            "action": "delete",
-                            "nom_animal": nom_a,
-                            "telephone": tel
-                        }
-                        r_del = requests.post(APPS_SCRIPT_URL, json=del_payload, timeout=15)
-                        log(f"[SUPPRESSION GOOGLE CALENDAR] Réponse : {r_del.text}")
-                        if r_del.status_code == 200:
-                            r_del_json = r_del.json()
-                    except Exception as e_del_gcal:
-                        log(f"[SUPPRESSION GCAL ERROR] : {e_del_gcal}")
+                    del_payload = {
+                        "action": "delete",
+                        "nom_animal": nom_a,
+                        "telephone": tel
+                    }
+                    r_del_json = _post_apps_script(del_payload, timeout=15)
+                    log(f"[SUPPRESSION GOOGLE CALENDAR] Réponse : {r_del_json}")
 
                     gcal_deleted = r_del_json.get("status") == "success"
 
@@ -2167,7 +2398,8 @@ def process_callback_query(cq: dict):
     if ":" not in data_str:
         return
     decision, act_id = data_str.split(":", 1)
-    pending = PENDING_ACTIONS.pop(act_id, None)
+    with PENDING_LOCK:
+        pending = PENDING_ACTIONS.pop(act_id, None)
 
     def _edit_or_send(txt):
         if chat_id and message_id:
@@ -2190,12 +2422,13 @@ def process_callback_query(cq: dict):
 
     if decision == "cancel":
         if chat_id:
-            if chat_id not in USER_STATES:
-                USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
-            USER_STATES[chat_id]["historique"] = [{
-                "role": "assistant",
-                "text": "[Action précédente annulée par Sandrine — traiter le prochain message comme une nouvelle demande indépendante]"
-            }]
+            with STATE_LOCK:
+                if chat_id not in USER_STATES:
+                    USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
+                USER_STATES[chat_id]["historique"] = [{
+                    "role": "assistant",
+                    "text": "[Action précédente annulée par Sandrine — traiter le prochain message comme une nouvelle demande indépendante]"
+                }]
             save_states()
         _edit_or_send("🚫 Action annulée, rien n'a été modifié.")
         return
@@ -2220,7 +2453,7 @@ def process_callback_query(cq: dict):
                 "telephone": tel_db,
                 "date": analyse.get("date", "")
             }
-            resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=20).json()
+            resp = _post_apps_script(payload, timeout=20)
             if resp.get("status") == "success":
                 tel_sms = _extraire_mobile_fr(resp.get("description", ""), tel_db)
                 date_fr, heure_fr = _formater_date_heure_fr(resp.get("start") or analyse.get("date", ""))
@@ -2246,10 +2479,14 @@ def process_callback_query(cq: dict):
             if client_rec:
                 tel_db = client_rec.get("tel") or (client_rec.get("tels_clean") or [""])[0]
 
-            new_date = analyse.get("new_date", "")
-            new_heure = analyse.get("new_heure", "09:00")
+            new_date = (analyse.get("new_date") or "").strip()
+            new_heure = (analyse.get("new_heure") or "09:00").strip()
             dur = int(analyse.get("duree_minutes") or 60)
-            start_dt = datetime.strptime(f"{new_date} {new_heure}", "%Y-%m-%d %H:%M")
+            try:
+                start_dt = _parse_date_time_strict(new_date, new_heure)
+            except ValueError as ve:
+                _edit_or_send(f"❌ *Date ou heure invalide :* {ve}")
+                return
             end_dt = start_dt + timedelta(minutes=dur)
             tz_p = _get_paris_tz()
             payload = {
@@ -2270,7 +2507,7 @@ def process_callback_query(cq: dict):
                 if titre_nom:
                     payload["new_title"] = f"{titre_nom}{details_str}"
 
-            resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=20).json()
+            resp = _post_apps_script(payload, timeout=20)
             if resp.get("status") == "success":
                 nom_affiche = nouveau_nom or nom_a
                 if chat_id:
@@ -2278,12 +2515,13 @@ def process_callback_query(cq: dict):
                 _edit_or_send(f"✅ *Rendez-vous déplacé dans Google Agenda !*\n\n🐾 *{nom_affiche}* ➔ *{new_date}* à *{new_heure}*")
             else:
                 if chat_id:
-                    if chat_id not in USER_STATES:
-                        USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
-                    USER_STATES[chat_id]["historique"] = [{
-                        "role": "assistant",
-                        "text": f"[Le déplacement précédent pour {nom_a or '?'} a échoué ({resp.get('message', 'introuvable')}). Ne plus relancer de déplacement sauf nouvelle demande explicite.]"
-                    }]
+                    with STATE_LOCK:
+                        if chat_id not in USER_STATES:
+                            USER_STATES[chat_id] = {"historique": [], "last_greeted_date": ""}
+                        USER_STATES[chat_id]["historique"] = [{
+                            "role": "assistant",
+                            "text": f"[Le déplacement précédent pour {nom_a or '?'} a échoué ({resp.get('message', 'introuvable')}). Ne plus relancer de déplacement sauf nouvelle demande explicite.]"
+                        }]
                     save_states()
                 _edit_or_send(f"❌ *Déplacement impossible :* {resp.get('message', 'Erreur inconnue')}")
 
@@ -2295,7 +2533,7 @@ def process_callback_query(cq: dict):
                 "race": analyse.get("race", ""),
                 "nom_maitre": analyse.get("nom_maitre", "")
             }
-            resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=20).json()
+            resp = _post_apps_script(payload, timeout=20)
             if resp.get("status") == "success":
                 charger_overrides_categories(force=True)
                 sheet_info = f"\n📊 [Ouvrir le tableau Google Sheet]({resp['sheet_url']})" if resp.get("sheet_url") else ""
@@ -2315,12 +2553,13 @@ def process_callback_query(cq: dict):
                 "telephone": analyse.get("telephone", ""),
                 "secteur": analyse.get("secteur", "Urrugne")
             }
-            resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=20).json()
+            resp = _post_apps_script(payload, timeout=20)
             if resp.get("status") == "success":
                 if isinstance(resp.get("client"), dict):
-                    CLIENTS_DB.append(resp["client"])
+                    with CLIENTS_LOCK:
+                        CLIENTS_DB.append(resp["client"])
                 charger_overrides_categories(force=True)
-                _append_history(chat_id, "assistant", f"Fiche client créée : {payload['nom_maitre']} / {payload['nom_animal']} (Cat. {payload['categorie']}).")
+                _append_history(chat_id, "assistant", f"Fiche client créée : {payload['nom_maitre']} / {payload['nom_animal']} (Cat. {payload['cat']}).")
                 sheet_info = f"\n📊 [Ouvrir le tableau Google Sheet]({resp['sheet_url']})" if resp.get("sheet_url") else ""
                 _edit_or_send(f"✅ *Nouveau client enregistré dans la base !*\n\n👤 {resp.get('message', '')}{sheet_info}")
                 send_telegram_vcf(
@@ -2409,7 +2648,9 @@ def watchdog_surveillance_boucle():
                 demain = (now_paris + timedelta(days=1)).date()
                 for ev in live:
                     ev_id = ev.get("id", "")
-                    if not ev_id or ev_id in RAPPELS_ENVOYES:
+                    with RAPPEL_LOCK:
+                        already_sent = not ev_id or ev_id in RAPPELS_ENVOYES
+                    if already_sent:
                         continue
                     st_iso = ev.get("start", "")
                     cr_iso = ev.get("created", "")
@@ -2435,7 +2676,9 @@ def watchdog_surveillance_boucle():
                             f"https://canin-mobile-bot.onrender.com/reserver#annuler"
                         )
                         if envoyer_sms_macrodroid(tel_rappel, msg_rap):
-                            RAPPELS_ENVOYES.add(ev_id)
+                            with RAPPEL_LOCK:
+                                RAPPELS_ENVOYES.add(ev_id)
+                            _save_rappels_envoyes()
                     except Exception:
                         pass
         except Exception as e_wd:
@@ -2446,7 +2689,7 @@ def watchdog_surveillance_boucle():
 def run_server():
     charger_overrides_categories(force=True)
     server_address = ("", PORT)
-    httpd = HTTPServer(server_address, WebhookHTTPHandler)
+    httpd = ThreadingHTTPServer(server_address, WebhookHTTPHandler)
     # Lancement du Robot Sentinelle en tâche de fond permanente
     t_wd = threading.Thread(target=watchdog_surveillance_boucle, daemon=True)
     t_wd.start()

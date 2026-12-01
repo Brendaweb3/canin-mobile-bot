@@ -633,6 +633,286 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertEqual(sent_payload["action"], "delete")
         self.assertEqual(sent_payload["eventId"], "ev_del_1")
 
+    def _make_post_handler(self, path, payload_dict, pin=None):
+        import io
+        body = json.dumps(payload_dict).encode("utf-8")
+        h = object.__new__(ws.WebhookHTTPHandler)
+        h.path = path
+        h.headers = {"Content-Length": str(len(body))}
+        if pin is not None:
+            h.headers["X-Pro-Pin"] = pin
+        h.rfile = io.BytesIO(body)
+        h.wfile = io.BytesIO()
+        codes = []
+        h.send_response = lambda c: codes.append(c)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+        return h, codes
+
+    def _make_get_handler(self, path, pin=None):
+        import io
+        h = object.__new__(ws.WebhookHTTPHandler)
+        h.path = path
+        h.headers = {}
+        if pin is not None:
+            h.headers["X-Pro-Pin"] = pin
+        h.wfile = io.BytesIO()
+        codes = []
+        h.send_response = lambda c: codes.append(c)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+        return h, codes
+
+    def test_static_js_html_reserver_and_pro(self):
+        import os
+        base = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(base, "reserver.html"), "r", encoding="utf-8") as f:
+            res_html = f.read()
+        with open(os.path.join(base, "pro.html"), "r", encoding="utf-8") as f:
+            pro_html = f.read()
+
+        self.assertNotIn("chargerCreneauxDisponibles", res_html)
+        self.assertNotRegex(res_html, r"\bconfirm\(")
+        self.assertIn("function esc(", res_html)
+
+        self.assertNotIn("toISOString().slice(0, 10)", pro_html)
+        self.assertNotRegex(pro_html, r"\bconfirm\(")
+        self.assertNotRegex(pro_html, r"onclick='[^']*JSON")
+        self.assertIn("function esc(", pro_html)
+
+    def test_js_syntax_apps_script(self):
+        import os, shutil, subprocess
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node non disponible")
+        js_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Code_GoogleAppsScript_Complet.js")
+        proc = subprocess.run([node_bin, "--check", js_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_process_callback_query_creer_client_deplacer_annuler(self):
+        with patch.object(ws.requests, "post") as mock_post, \
+             patch.object(ws, "charger_overrides_categories"), \
+             patch.object(ws, "send_telegram_vcf") as mock_vcf, \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "save_states"):
+
+            mock_r_ok = MagicMock()
+            mock_r_ok.status_code = 200
+            mock_r_ok.json.return_value = {"status": "success", "message": "OK", "client": {"id": "C1", "nom_animal": "Rex"}}
+            mock_post.return_value = mock_r_ok
+
+            with ws.PENDING_LOCK:
+                ws.PENDING_ACTIONS["act_cc"] = {
+                    "chat_id": "123",
+                    "analyse": {
+                        "action": "CREER_CLIENT",
+                        "nom_maitre": "Dupont",
+                        "nom_animal": "Rex",
+                        "race": "Labrador",
+                        "categorie": "C",
+                        "telephone": "0611223344",
+                        "secteur": "Urrugne",
+                    }
+                }
+            ws.process_callback_query({"id": "cq1", "data": "ok:act_cc", "message": {"chat": {"id": 123}, "message_id": 1}})
+            mock_vcf.assert_called_once()
+
+            with ws.PENDING_LOCK:
+                ws.PENDING_ACTIONS["act_mv"] = {
+                    "chat_id": "123",
+                    "analyse": {
+                        "action": "DEPLACER",
+                        "nom_animal": "Rex",
+                        "old_date": "2026-12-01",
+                        "new_date": "2026-12-08",
+                        "new_heure": "10:00",
+                        "duree_minutes": 60,
+                    }
+                }
+            ws.process_callback_query({"id": "cq2", "data": "ok:act_mv", "message": {"chat": {"id": 123}, "message_id": 2}})
+
+            with ws.PENDING_LOCK:
+                ws.PENDING_ACTIONS["act_del"] = {
+                    "chat_id": "123",
+                    "analyse": {
+                        "action": "ANNULER",
+                        "nom_animal": "Rex",
+                        "date": "2026-12-08",
+                    }
+                }
+            ws.process_callback_query({"id": "cq3", "data": "ok:act_del", "message": {"chat": {"id": 123}, "message_id": 3}})
+            actions_sent = [c.kwargs["json"]["action"] for c in mock_post.call_args_list if isinstance(c.kwargs.get("json"), dict) and "action" in c.kwargs["json"]]
+            self.assertIn("save_client", actions_sent)
+            self.assertIn("move", actions_sent)
+            self.assertIn("delete", actions_sent)
+
+    def test_pro_rdv_deplacer_and_invalid_date(self):
+        h_bad, codes_bad = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev1", "new_date": "2026-99-99", "new_heure": "10:00"
+        }, pin=ws.PRO_PIN)
+        h_bad.do_POST()
+        self.assertEqual(codes_bad[0], 400)
+
+        h_ok, codes_ok = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev1", "old_date": "2026-12-01", "new_date": "2026-12-08", "new_heure": "10:00", "duree_minutes": 60
+        }, pin=ws.PRO_PIN)
+        mock_r = MagicMock(status_code=200)
+        mock_r.json.return_value = {"status": "success", "message": "Déplacé"}
+        with patch.object(ws.requests, "post", return_value=mock_r):
+            h_ok.do_POST()
+        self.assertEqual(codes_ok[0], 200)
+        self.assertEqual(json.loads(h_ok.wfile.getvalue().decode("utf-8"))["status"], "success")
+
+    def test_api_annuler_and_creneaux_disponibles_http(self):
+        h_ann, codes_ann = self._make_post_handler("/api/annuler", {"telephone": "0612345678", "nom_animal": "Rex"})
+        mock_r = MagicMock(status_code=200)
+        mock_r.json.return_value = {"status": "success", "title": "Rex", "start": "2026-12-08T10:00:00+01:00", "description": "0612345678"}
+        with patch.object(ws.requests, "post", return_value=mock_r), \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "save_all_appointments"), \
+             patch.object(ws, "envoyer_sms_macrodroid", return_value=True):
+            h_ann.do_POST()
+        self.assertEqual(codes_ann[0], 200)
+        self.assertEqual(json.loads(h_ann.wfile.getvalue().decode("utf-8"))["status"], "success")
+
+        h_cr, codes_cr = self._make_post_handler("/api/creneaux_disponibles", {
+            "secteur": "Urrugne", "nom_animal": "Rex", "espece": "Chien", "race": "Caniche", "telephone": ""
+        })
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]), \
+             patch.object(ws, "charger_overrides_categories", return_value={}):
+            h_cr.do_POST()
+        self.assertEqual(codes_cr[0], 200)
+        res_cr = json.loads(h_cr.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res_cr["status"], "success")
+        self.assertTrue(len(res_cr["jours"]) > 0)
+
+    def test_logs_pin_protection(self):
+        h_no, codes_no = self._make_get_handler("/logs")
+        h_no.do_GET()
+        self.assertEqual(codes_no[0], 401)
+
+        h_hdr, codes_hdr = self._make_get_handler("/logs", pin=ws.PRO_PIN)
+        h_hdr.do_GET()
+        self.assertEqual(codes_hdr[0], 200)
+
+        h_qs, codes_qs = self._make_get_handler(f"/logs?pin={ws.PRO_PIN}")
+        h_qs.do_GET()
+        self.assertEqual(codes_qs[0], 200)
+
+    def test_apps_script_502_html_error_handled_cleanly(self):
+        mock_html_502 = MagicMock(status_code=502, text="<html><body>Bad Gateway</body></html>")
+        mock_html_502.json.side_effect = ValueError("No JSON")
+
+        h_save, codes_save = self._make_post_handler("/api/pro/client/save", {
+            "id": "CANIN-999", "nom_animal": "TestDog", "nom_maitre": "TestOwner", "cat": "B"
+        }, pin=ws.PRO_PIN)
+        with patch.object(ws.requests, "post", return_value=mock_html_502):
+            h_save.do_POST()
+        self.assertEqual(codes_save[0], 502)
+        self.assertEqual(json.loads(h_save.wfile.getvalue().decode("utf-8"))["status"], "error")
+
+        h_mv, codes_mv = self._make_post_handler("/api/pro/rdv/deplacer", {
+            "eventId": "ev1", "new_date": "2026-12-08", "new_heure": "10:00"
+        }, pin=ws.PRO_PIN)
+        with patch.object(ws.requests, "post", return_value=mock_html_502):
+            h_mv.do_POST()
+        self.assertEqual(codes_mv[0], 502)
+        self.assertEqual(json.loads(h_mv.wfile.getvalue().decode("utf-8"))["status"], "error")
+
+    def test_api_reserver_business_validation(self):
+        # 1. Mauvais format de date -> 400
+        h_fmt, codes_fmt = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Rex", "nom_maitre": "Dupont", "telephone": "0612345678",
+            "secteur": "Urrugne", "date_choisie": "08/12/2026", "heure_choisie": "10:00"
+        })
+        with patch.object(ws, "charger_overrides_categories", return_value={}):
+            h_fmt.do_POST()
+        self.assertEqual(codes_fmt[0], 400)
+
+        # 2. Mauvais secteur (2026-12-03 est un jeudi -> Saint-Pée, pas Urrugne)
+        h_sec, codes_sec = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Rex", "nom_maitre": "Dupont", "telephone": "0612345678",
+            "secteur": "Urrugne", "date_choisie": "2026-12-03", "heure_choisie": "10:00"
+        })
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]), \
+             patch.object(ws, "charger_overrides_categories", return_value={}):
+            h_sec.do_POST()
+        self.assertEqual(codes_sec[0], 200)
+        self.assertEqual(json.loads(h_sec.wfile.getvalue().decode("utf-8"))["status"], "error")
+
+        # 3. Hors horaires (2026-12-01 est un mardi -> Urrugne, mais 13:15 est hors horaires)
+        h_hr, codes_hr = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Rex", "nom_maitre": "Dupont", "telephone": "0612345678",
+            "secteur": "Urrugne", "date_choisie": "2026-12-01", "heure_choisie": "13:15"
+        })
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]), \
+             patch.object(ws, "charger_overrides_categories", return_value={}):
+            h_hr.do_POST()
+        self.assertEqual(codes_hr[0], 200)
+        self.assertEqual(json.loads(h_hr.wfile.getvalue().decode("utf-8"))["status"], "error")
+
+    def test_pro_agenda_multiday_and_allday_and_malformed_time(self):
+        tz = timezone(timedelta(hours=1))
+        yesterday = (datetime.now(tz) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        tomorrow = (datetime.now(tz) + timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
+        fake_live = [{
+            "id": "ev_multi",
+            "start": yesterday.isoformat(),
+            "end": tomorrow.isoformat(),
+            "allDay": True,
+            "title": "Congés Maroc",
+            "description": "",
+            "calendarName": "Sandrine Perso",
+        }]
+        h, codes = self._make_get_handler("/api/pro/agenda", pin=ws.PRO_PIN)
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live):
+            h.do_GET()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(len(res["events"]), 1)
+        self.assertTrue(res["events"][0]["allDay"])
+
+        # Malformed time in _expand_live_events_to_appts / obtenir_tous_les_creneaux_disponibles
+        self.assertEqual(ws._parse_hour_safe("invalid"), 9)
+        self.assertEqual(ws._parse_hour_safe(""), 9)
+        self.assertEqual(ws._parse_hour_safe("14:30:00"), 14)
+
+    def test_api_reserver_replace_overlapping_own_slot_succeeds(self):
+        # 2026-12-01 est un mardi (Urrugne) ; on déplace ev_self de 10:00-11:00 vers 10:30-11:30
+        fake_live = [{
+            "id": "ev_self",
+            "start": "2026-12-01T10:00:00+01:00",
+            "end": "2026-12-01T11:00:00+01:00",
+            "title": "10h00 à 11h00\nRex (Dupont)",
+            "description": "Tél : 0612345678",
+        }]
+        h, codes = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Rex",
+            "nom_maitre": "Dupont",
+            "telephone": "0612345678",
+            "secteur": "Urrugne",
+            "espece": "Chien",
+            "race": "Caniche",
+            "date_choisie": "2026-12-01",
+            "heure_choisie": "10:30",
+            "doublon_decision": "replace",
+            "existing_event_id": "ev_self",
+            "existing_date": "2026-12-01",
+        })
+        mock_mv = MagicMock(status_code=200)
+        mock_mv.json.return_value = {"status": "success", "eventId": "ev_self"}
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live), \
+             patch.object(ws, "charger_overrides_categories", return_value={}), \
+             patch.object(ws.requests, "post", return_value=mock_mv) as mock_post, \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "envoyer_sms_macrodroid", return_value=True):
+            h.do_POST()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(mock_post.call_args.kwargs["json"]["action"], "move")
+        self.assertEqual(mock_post.call_args.kwargs["json"]["eventId"], "ev_self")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,7 +1,7 @@
 // =========================================================================
 // GOOGLE APPS SCRIPT POUR LA CANIN MOBILE (SANDRINE HIRIART)
 // Agenda ID : 7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com
-// Version 11 : Multi-agendas temps réel (CANINS MOBILE + CANINS MANUEL + Sandrine Perso)
+// Version 13 : Multi-agendas temps réel + Sheets storage + LockService + Europe/Paris
 // =========================================================================
 
 var CALENDAR_ID = "7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com";
@@ -31,18 +31,111 @@ function getOrCreateOverridesSheet() {
   return ss;
 }
 
+function getOrCreateClientsSheet(ss) {
+  var sh = ss.getSheetByName("Clients_Ajoutes");
+  if (!sh) {
+    sh = ss.insertSheet("Clients_Ajoutes");
+    sh.appendRow(["ID", "Maitre", "Animal", "Espece", "Race", "Categorie", "Duree", "Secteur", "Telephone", "Date_Ajout"]);
+  }
+  return sh;
+}
+
 function loadCategoryOverrides() {
+  var overrides = {};
   var props = PropertiesService.getScriptProperties();
   var raw = props.getProperty("CATEGORY_OVERRIDES");
-  if (!raw) return {};
-  try { return JSON.parse(raw); } catch (e) { return {}; }
+  if (raw) {
+    try {
+      var legacy = JSON.parse(raw);
+      if (legacy && typeof legacy === "object") {
+        for (var k in legacy) {
+          if (Object.prototype.hasOwnProperty.call(legacy, k)) {
+            overrides[k] = legacy[k];
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  try {
+    var ss = getOrCreateOverridesSheet();
+    var sh = ss.getSheetByName("Corrections_Categories") || ss.getSheets()[0];
+    if (sh) {
+      var rows = sh.getDataRange().getValues();
+      for (var i = 1; i < rows.length; i++) {
+        var nomA = (rows[i][0] || "").toString().trim();
+        var key = normalizeText(nomA);
+        if (!key) continue;
+        overrides[key] = {
+          nom_animal: nomA,
+          cat: ((rows[i][1] || "B").toString().trim() || "B").toUpperCase(),
+          race: (rows[i][2] || "").toString().trim(),
+          nom_maitre: (rows[i][3] || "").toString().trim(),
+          updated: (rows[i][4] || "").toString()
+        };
+      }
+    }
+  } catch (eSh) {}
+  return overrides;
 }
 
 function loadCustomClients() {
+  var list = [];
+  var byKey = {};
   var props = PropertiesService.getScriptProperties();
   var raw = props.getProperty("CUSTOM_CLIENTS");
-  if (!raw) return [];
-  try { return JSON.parse(raw); } catch (e) { return []; }
+  if (raw) {
+    try {
+      var legacy = JSON.parse(raw);
+      if (Array.isArray(legacy)) {
+        for (var j = 0; j < legacy.length; j++) {
+          var lc = legacy[j];
+          if (!lc || !lc.nom_animal) continue;
+          var lk = lc.id ? ("id:" + lc.id) : (normalizeText(lc.nom_animal) + "|" + normalizeText(lc.nom_maitre));
+          byKey[lk] = list.length;
+          list.push(lc);
+        }
+      }
+    } catch (e) {}
+  }
+  try {
+    var ss = getOrCreateOverridesSheet();
+    var sh = getOrCreateClientsSheet(ss);
+    var rows = sh.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      var r = rows[i];
+      var cid = (r[0] || "").toString().trim();
+      var nomM = (r[1] || "").toString().trim();
+      var nomA = (r[2] || "").toString().trim();
+      if (!nomA) continue;
+      var tel = (r[8] || "").toString().trim();
+      var telClean = tel.replace(/\D/g, "");
+      var fiche = {
+        id: cid || ("CANIN-TG-" + i),
+        nom_maitre: nomM || "Non précisé",
+        nom_animal: nomA,
+        espece: (r[3] || "Chien").toString().trim(),
+        race: (r[4] || "Non précisée").toString().trim(),
+        cat: ((r[5] || "B").toString().trim() || "B").toUpperCase(),
+        duree: (r[6] || "1h00").toString().trim(),
+        secteur: (r[7] || "Urrugne").toString().trim(),
+        tel: tel,
+        tels_clean: telClean ? [telClean] : [],
+        updated: (r[9] || "").toString()
+      };
+      var kId = cid ? ("id:" + cid) : "";
+      var kName = normalizeText(nomA) + "|" + normalizeText(nomM);
+      if (kId && Object.prototype.hasOwnProperty.call(byKey, kId)) {
+        list[byKey[kId]] = fiche;
+      } else if (Object.prototype.hasOwnProperty.call(byKey, kName)) {
+        list[byKey[kName]] = fiche;
+      } else {
+        if (kId) byKey[kId] = list.length;
+        byKey[kName] = list.length;
+        list.push(fiche);
+      }
+    }
+  } catch (eSh) {}
+  return list;
 }
 
 function saveCustomClient(c) {
@@ -50,6 +143,7 @@ function saveCustomClient(c) {
   var nomA = (c.nom_animal || "").trim();
   if (!nomA) return { status: "error", message: "Nom d'animal manquant" };
 
+  var reqId = (c.id || "").toString().trim();
   var cat = (c.cat || c.categorie || "B").toUpperCase();
   var dur = cat === "A" ? "0h30" : (cat === "C" ? "1h30" : (cat === "D" ? "2h00" : "1h00"));
   var tel = (c.tel || c.telephone || "").trim();
@@ -58,10 +152,8 @@ function saveCustomClient(c) {
   var secteur = (c.secteur || "Urrugne").trim();
   var nowStr = Utilities.formatDate(new Date(), "Europe/Paris", "dd/MM/yyyy HH:mm");
 
-  var props = PropertiesService.getScriptProperties();
-  var list = loadCustomClients();
   var fiche = {
-    id: "CANIN-TG-" + (list.length + 1),
+    id: reqId,
     nom_maitre: nomM || "Non précisé",
     nom_animal: nomA,
     espece: espece,
@@ -74,33 +166,36 @@ function saveCustomClient(c) {
     updated: nowStr
   };
 
-  var idx = -1;
-  for (var i = 0; i < list.length; i++) {
-    if (normalizeText(list[i].nom_animal) === normalizeText(nomA) &&
-        normalizeText(list[i].nom_maitre) === normalizeText(nomM)) {
-      idx = i;
-      break;
-    }
-  }
-  if (idx >= 0) {
-    fiche.id = list[idx].id;
-    list[idx] = fiche;
-  } else {
-    list.push(fiche);
-  }
-  props.setProperty("CUSTOM_CLIENTS", JSON.stringify(list));
-
   var sheetUrl = "";
   try {
     var ss = getOrCreateOverridesSheet();
     sheetUrl = ss.getUrl();
-    var sh = ss.getSheetByName("Clients_Ajoutes");
-    if (!sh) {
-      sh = ss.insertSheet("Clients_Ajoutes");
-      sh.appendRow(["ID", "Maitre", "Animal", "Espece", "Race", "Categorie", "Duree", "Secteur", "Telephone", "Date_Ajout"]);
+    var sh = getOrCreateClientsSheet(ss);
+    var rows = sh.getDataRange().getValues();
+    var foundRow = -1;
+    for (var i = 1; i < rows.length; i++) {
+      var rowId = (rows[i][0] || "").toString().trim();
+      var rowMaitre = normalizeText(rows[i][1]);
+      var rowAnimal = normalizeText(rows[i][2]);
+      if ((reqId && rowId === reqId) ||
+          (rowAnimal === normalizeText(nomA) && rowMaitre === normalizeText(nomM))) {
+        foundRow = i + 1;
+        if (!fiche.id) fiche.id = rowId;
+        break;
+      }
     }
-    sh.appendRow([fiche.id, fiche.nom_maitre, fiche.nom_animal, fiche.espece, fiche.race, fiche.cat, fiche.duree, fiche.secteur, fiche.tel, nowStr]);
-  } catch (eSh) {}
+    if (!fiche.id) {
+      fiche.id = "CANIN-TG-" + rows.length;
+    }
+    var rowValues = [[fiche.id, fiche.nom_maitre, fiche.nom_animal, fiche.espece, fiche.race, fiche.cat, fiche.duree, fiche.secteur, fiche.tel, nowStr]];
+    if (foundRow > 0) {
+      sh.getRange(foundRow, 1, 1, 10).setValues(rowValues);
+    } else {
+      sh.appendRow(rowValues[0]);
+    }
+  } catch (eSh) {
+    if (!fiche.id) fiche.id = "CANIN-TG-" + Date.now();
+  }
 
   return { status: "success", message: "Fiche enregistrée : " + fiche.nom_animal + " (" + fiche.nom_maitre + " - " + fiche.race + ", Cat. " + fiche.cat + ")", client: fiche, sheet_url: sheetUrl };
 }
@@ -109,47 +204,46 @@ function saveCategoryOverride(nomAnimal, categorie, race, maitre) {
   var key = normalizeText(nomAnimal);
   if (!key) return { status: "error", message: "Nom d'animal manquant" };
 
-  var props = PropertiesService.getScriptProperties();
-  var overrides = loadCategoryOverrides();
   var nowStr = Utilities.formatDate(new Date(), "Europe/Paris", "dd/MM/yyyy HH:mm");
-
-  overrides[key] = {
+  var catUp = (categorie || "B").toUpperCase();
+  var overrideObj = {
     nom_animal: nomAnimal,
-    cat: (categorie || "B").toUpperCase(),
+    cat: catUp,
     race: race || "",
     nom_maitre: maitre || "",
     updated: nowStr
   };
-  props.setProperty("CATEGORY_OVERRIDES", JSON.stringify(overrides));
 
-  // Miroir dans Google Sheets (lisible comme un Excel)
+  // Stockage principal dans Google Sheets (évite la limite de 9 Ko de PropertiesService)
   var sheetUrl = "";
   try {
     var ss = getOrCreateOverridesSheet();
     sheetUrl = ss.getUrl();
-    var sh = ss.getSheets()[0];
+    var sh = ss.getSheetByName("Corrections_Categories") || ss.getSheets()[0];
     var rows = sh.getDataRange().getValues();
     var updatedRow = false;
     for (var i = 1; i < rows.length; i++) {
       if (normalizeText(rows[i][0]) === key) {
-        sh.getRange(i + 1, 1, 1, 5).setValues([[nomAnimal, overrides[key].cat, race || rows[i][2], maitre || rows[i][3], nowStr]]);
+        sh.getRange(i + 1, 1, 1, 5).setValues([[nomAnimal, catUp, race || rows[i][2], maitre || rows[i][3], nowStr]]);
         updatedRow = true;
         break;
       }
     }
     if (!updatedRow) {
-      sh.appendRow([nomAnimal, overrides[key].cat, race || "", maitre || "", nowStr]);
+      sh.appendRow([nomAnimal, catUp, race || "", maitre || "", nowStr]);
     }
-  } catch (eSheet) {
-    // PropertiesService reste valide même si Sheets n'est pas encore autorisé
-  }
+  } catch (eSheet) {}
 
   return {
     status: "success",
-    message: "Catégorie mise à jour : " + nomAnimal + " -> Cat. " + overrides[key].cat,
+    message: "Catégorie mise à jour : " + nomAnimal + " -> Cat. " + catUp,
     sheet_url: sheetUrl,
-    override: overrides[key]
+    override: overrideObj
   };
+}
+
+function escapeRegexStr(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function findMatchingEvent(cal, targetDate, targetNom, targetTel, eventId, targetMaitre) {
@@ -160,29 +254,51 @@ function findMatchingEvent(cal, targetDate, targetNom, targetTel, eventId, targe
     } catch (e) {}
   }
 
-  var searchStart = targetDate ? new Date(targetDate + "T00:00:00+01:00") : new Date(Date.now() - 86400000);
-  var searchEnd = targetDate ? new Date(targetDate + "T23:59:59+01:00") : new Date(Date.now() + 120 * 86400000);
+  var searchStart = targetDate
+    ? Utilities.parseDate(targetDate + " 00:00:00", "Europe/Paris", "yyyy-MM-dd HH:mm:ss")
+    : new Date(Date.now() - 86400000);
+  var searchEnd = targetDate
+    ? Utilities.parseDate(targetDate + " 23:59:59", "Europe/Paris", "yyyy-MM-dd HH:mm:ss")
+    : new Date(Date.now() + 120 * 86400000);
   var events = cal.getEvents(searchStart, searchEnd);
   var normNom = normalizeText(targetNom);
-  var normMaitre = normalizeText(targetMaitre);
-  var cleanTel = (targetTel || "").replace(/\s+/g, "").replace(/\./g, "").trim();
+  var cleanTel = (targetTel || "").replace(/\D/g, "").trim();
+  var nomRegex = (normNom && normNom.length >= 2)
+    ? new RegExp("(^|[^a-z0-9])" + escapeRegexStr(normNom) + "($|[^a-z0-9])")
+    : null;
+
+  var animalCandidate = null;
 
   for (var i = 0; i < events.length; i++) {
     var ev = events[i];
     var evTitle = normalizeText(ev.getTitle());
     var evDescRaw = normalizeText(ev.getDescription());
-    var evTitleNoSpace = evTitle.replace(/\s+/g, "").replace(/\./g, "");
-    var evDescNoSpace = evDescRaw.replace(/\s+/g, "").replace(/\./g, "");
+    var evCombinedDigits = (evTitle + " " + evDescRaw).replace(/\D/g, "");
+    var evPhones = (ev.getTitle() + " " + ev.getDescription()).replace(/[\s.-]/g, "").match(/0[1-9]\d{8}/g) || [];
 
-    var matchTel = cleanTel && cleanTel.length >= 8 && (evDescNoSpace.indexOf(cleanTel) !== -1 || evTitleNoSpace.indexOf(cleanTel) !== -1);
-    var matchAnimal = normNom && (evTitle.indexOf(normNom) !== -1 || evDescRaw.indexOf(normNom) !== -1);
-    var matchMaitre = normMaitre && (evTitle.indexOf(normMaitre) !== -1 || evDescRaw.indexOf(normMaitre) !== -1);
-
-    if (matchTel || matchAnimal || matchMaitre) {
+    var matchTel = cleanTel.length >= 8 && evCombinedDigits.indexOf(cleanTel) !== -1;
+    if (matchTel) {
       return ev;
     }
+
+    var telContradicts = false;
+    if (cleanTel.length >= 8 && evPhones.length > 0) {
+      var targetLast8 = cleanTel.slice(-8);
+      var anySame = false;
+      for (var p = 0; p < evPhones.length; p++) {
+        if (evPhones[p].slice(-8) === targetLast8) {
+          anySame = true;
+          break;
+        }
+      }
+      if (!anySame) telContradicts = true;
+    }
+
+    if (!telContradicts && !animalCandidate && nomRegex && (nomRegex.test(evTitle) || nomRegex.test(evDescRaw))) {
+      animalCandidate = ev;
+    }
   }
-  return null;
+  return animalCandidate;
 }
 
 function getActiveWorkCalendars() {
@@ -223,8 +339,9 @@ function shouldIncludeEvent(ev, mode) {
   return /indispo|cong|vacance|ferme|arret|bloque|repos|maroc/.test(t);
 }
 
-function findMatchingEventAcrossCalendars(workCals, targetDate, targetNom, targetTel, eventId, targetMaitre) {
+function findMatchingEventAcrossCalendars(workCals, targetDate, targetNom, targetTel, eventId, targetMaitre, proOnly) {
   for (var i = 0; i < workCals.length; i++) {
+    if (proOnly && workCals[i].mode !== "full") continue;
     var ev = findMatchingEvent(workCals[i].cal, targetDate, targetNom, targetTel, eventId, targetMaitre);
     if (ev) return ev;
   }
@@ -303,7 +420,9 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
   try {
+    lock.waitLock(15000);
     var data = JSON.parse(e.postData.contents);
 
     // 0. ACTION MISE À JOUR CATÉGORIE ANIMAL (PERSISTANCE GOOGLE)
@@ -342,9 +461,9 @@ function doPost(e) {
     if (!cal) return jsonOut({ status: "error", message: "Agenda introuvable" });
     var workCals = getActiveWorkCalendars();
 
-    // 1. ACTION DE SUPPRESSION RÉELLE D'UN RENDEZ-VOUS ANNULÉ
+    // 1. ACTION DE SUPPRESSION RÉELLE D'UN RENDEZ-VOUS ANNULÉ (agendas pro uniquement)
     if (data.action === "delete") {
-      var evDel = findMatchingEventAcrossCalendars(workCals, data.date || "", data.nom_animal || "", data.telephone || "", data.eventId || "", data.nom_maitre || "");
+      var evDel = findMatchingEventAcrossCalendars(workCals, data.date || "", data.nom_animal || "", data.telephone || "", data.eventId || "", data.nom_maitre || "", true);
       if (!evDel) {
         return jsonOut({ status: "not_found", deleted_count: 0, message: "Rendez-vous introuvable dans Google Agenda" });
       }
@@ -362,9 +481,9 @@ function doPost(e) {
       });
     }
 
-    // 2. ACTION DE DÉPLACEMENT SÉCURISÉ D'UN RENDEZ-VOUS EXISTANT
+    // 2. ACTION DE DÉPLACEMENT SÉCURISÉ D'UN RENDEZ-VOUS EXISTANT (agendas pro uniquement)
     if (data.action === "move") {
-      var evMove = findMatchingEventAcrossCalendars(workCals, data.old_date || "", data.nom_animal || "", data.telephone || "", data.eventId || "", data.nom_maitre || "");
+      var evMove = findMatchingEventAcrossCalendars(workCals, data.old_date || "", data.nom_animal || "", data.telephone || "", data.eventId || "", data.nom_maitre || "", true);
       if (!evMove) {
         return jsonOut({ status: "not_found", message: "Rendez-vous d'origine introuvable pour " + (data.nom_animal || "") });
       }
@@ -422,5 +541,7 @@ function doPost(e) {
 
   } catch (err) {
     return jsonOut({ status: "error", message: err.toString() });
+  } finally {
+    try { lock.releaseLock(); } catch (eLock) {}
   }
 }

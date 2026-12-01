@@ -317,7 +317,7 @@
         <div class="card">
           <h3 style="margin:0 0 8px;">📅 Poser un rendez-vous</h3>
           <label>Recherche rapide d'une fiche existante</label>
-          <input type="search" id="rdv-quick-search" class="input" placeholder="Ex : Taïko, Falco, Martine..." oninput="rechercherPourRdv()">
+          <input type="search" id="rdv-quick-search" class="input" placeholder="Ex : Taïko, Falco, Martine..." oninput="debouncedRdvSearch()">
           <div id="rdv-quick-suggest" class="quick-suggest"></div>
 
           <label>Animal *</label>
@@ -467,6 +467,8 @@
     const DUREE_LABELS = { A: "30m", B: "1h", C: "1h30", D: "2h" };
     let PRO_PIN = localStorage.getItem('canin_pro_pin') || '';
     let searchTimer = null;
+    let rdvSearchTimer = null;
+    let toastTimer = null;
     let rdvCat = 'B';
     let modalCat = 'B';
     let CLIENT_LIST = [];
@@ -477,7 +479,8 @@
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.style.display = 'block';
-      setTimeout(() => { t.style.display = 'none'; }, 3000);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { t.style.display = 'none'; }, 3000);
     }
 
     async function apiFetch(url, opts = {}) {
@@ -490,6 +493,10 @@
         document.getElementById('app-shell').style.display = 'none';
         document.getElementById('pin-screen').style.display = 'flex';
         throw new Error('Code PIN incorrect');
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || !ct.includes('application/json')) {
+        throw new Error('Erreur serveur HTTP ' + res.status);
       }
       return res.json();
     }
@@ -524,7 +531,8 @@
     function ouvrirApp(initialClients) {
       document.getElementById('pin-screen').style.display = 'none';
       document.getElementById('app-shell').style.display = 'block';
-      const today = new Date().toISOString().slice(0, 10);
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       document.getElementById('rdv-date').value = today;
       majSecteurDepuisDate();
       if (initialClients) renderClients(initialClients);
@@ -658,6 +666,14 @@
       choisirCatRdv((c.cat || 'B').toUpperCase());
       document.getElementById('rdv-feedback').style.display = 'none';
       switchTab('rdv');
+      if (c.secteur === 'Urrugne' || c.secteur === 'Saint-Pée-sur-Nivelle') {
+        document.getElementById('rdv-secteur').value = c.secteur;
+      }
+    }
+
+    function debouncedRdvSearch() {
+      clearTimeout(rdvSearchTimer);
+      rdvSearchTimer = setTimeout(rechercherPourRdv, 180);
     }
 
     async function rechercherPourRdv() {
@@ -762,6 +778,17 @@
           const head = `<div class="day-header"><span>📅 ${esc(firstEv.date_fr)}</span><span class="day-pill">${esc(firstEv.secteur)} · ${items.length} RDV</span></div>`;
           const cards = items.map(({ ev, idx }) => {
             const telBtn = ev.telephone ? `<a class="btn btn-outline btn-sm" href="tel:${esc(ev.telephone.replace(/\s+/g,''))}">📞 ${esc(ev.telephone)}</a>` : '';
+            const isReadOnly = Boolean(ev.allDay || ev.calendar_name === 'Sandrine Perso');
+            const badges = `
+              ${ev.allDay ? '<span class="badge cat-C">Journée</span>' : `<span class="badge cat-B">${ev.duree_minutes} min</span>`}
+              ${ev.calendar_name && ev.calendar_name !== 'CANINS MOBILE' ? `<span class="badge cat-C">${esc(ev.calendar_name)}</span>` : ''}
+              ${isReadOnly ? '<span class="badge cat-D">Lecture seule</span>' : ''}
+            `;
+            const actionsHtml = isReadOnly ? telBtn : `
+                ${telBtn}
+                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">🔄 Déplacer</button>
+                <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
+            `;
             return `<div class="card">
               <div class="card-top">
                 <div>
@@ -769,14 +796,11 @@
                   <div class="owner-name">${esc(ev.title)}</div>
                 </div>
                 <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-                  <span class="badge cat-B">${ev.duree_minutes} min</span>
-                  ${ev.calendar_name && ev.calendar_name !== 'CANINS MOBILE' ? `<span class="badge cat-C">${esc(ev.calendar_name)}</span>` : ''}
+                  ${badges}
                 </div>
               </div>
               <div class="card-actions">
-                ${telBtn}
-                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">🔄 Déplacer</button>
-                <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
+                ${actionsHtml}
               </div>
             </div>`;
           }).join('');
@@ -790,7 +814,7 @@
     function ouvrirModalMove(ev) {
       document.getElementById('mm-id').value = ev.id;
       document.getElementById('mm-old-date').value = ev.date;
-      document.getElementById('mm-animal').value = (ev.title || '').split('\n').pop();
+      document.getElementById('mm-animal').value = (ev.title || '').split('\n').pop().split('(')[0].trim();
       document.getElementById('mm-tel').value = ev.telephone || '';
       document.getElementById('mm-dur').value = ev.duree_minutes || 60;
       document.getElementById('mm-date').value = ev.date;
@@ -801,6 +825,12 @@
     function fermerModalMove() { document.getElementById('modal-move').classList.remove('open'); }
 
     async function confirmerMove() {
+      const new_date = (document.getElementById('mm-date').value || '').trim();
+      const new_heure = (document.getElementById('mm-heure').value || '').trim();
+      if (!new_date || !new_heure) {
+        toast('❌ Merci de renseigner la nouvelle date et heure.');
+        return;
+      }
       const btn = document.getElementById('mm-btn');
       btn.disabled = true;
       btn.textContent = 'Déplacement...';
@@ -813,8 +843,8 @@
             nom_animal: document.getElementById('mm-animal').value,
             telephone: document.getElementById('mm-tel').value,
             duree_minutes: Number(document.getElementById('mm-dur').value || 60),
-            new_date: document.getElementById('mm-date').value,
-            new_heure: document.getElementById('mm-heure').value,
+            new_date,
+            new_heure,
             envoyer_sms: document.getElementById('mm-sms').checked,
           })
         });
@@ -836,7 +866,7 @@
     function ouvrirModalAnnuler(ev) {
       document.getElementById('mcx-id').value = ev.id || '';
       document.getElementById('mcx-date').value = ev.date || '';
-      document.getElementById('mcx-animal').value = (ev.title || '').split('\n').pop();
+      document.getElementById('mcx-animal').value = (ev.title || '').split('\n').pop().split('(')[0].trim();
       const tel = (ev.telephone || '').trim();
       document.getElementById('mcx-tel').value = tel;
       document.getElementById('mcx-label').textContent = `${ev.date_fr} à ${ev.heure_debut} — ${ev.title}`;
@@ -887,7 +917,11 @@
 
     window.addEventListener('DOMContentLoaded', () => {
       if (PRO_PIN) {
-        apiFetch('/api/pro/clients?q=').then(data => ouvrirApp(data)).catch(() => {});
+        apiFetch('/api/pro/clients?q=').then(data => ouvrirApp(data)).catch((err) => {
+          if (err && err.message !== 'Code PIN incorrect') {
+            document.getElementById('pin-err').textContent = 'Connexion au serveur impossible. Veuillez réessayer.';
+          }
+        });
       }
     });
   </script>
