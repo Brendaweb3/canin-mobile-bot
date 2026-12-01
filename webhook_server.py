@@ -1724,6 +1724,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     "new_start": start_dt.replace(tzinfo=tz_p).isoformat(),
                     "new_end": end_dt.replace(tzinfo=tz_p).isoformat(),
                 }, timeout=20).json()
+                log(f"[PRO DEPLACER] {nom_a} ({payload.get('old_date','')} -> {new_date} {new_heure}) -> {r_mv.get('status')}")
                 if r_mv.get("status") == "success" and envoyer_sms and tel:
                     date_fr, heure_fr = _formater_date_heure_fr(new_date, new_heure)
                     sec = deduire_secteur_par_date(new_date)
@@ -1753,6 +1754,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     "telephone": tel,
                     "date": date_ev,
                 }, timeout=20).json()
+                log(f"[PRO ANNULER] {nom_a} ({date_ev}) id={payload.get('eventId','')} -> {r_del.get('status')} | {r_del.get('message','')}")
                 if r_del.get("status") == "success" and envoyer_sms:
                     tel_sms = _extraire_mobile_fr(r_del.get("description", ""), tel)
                     if tel_sms:

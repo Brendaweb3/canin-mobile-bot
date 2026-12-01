@@ -603,6 +603,36 @@ class TestCaninBotRegression(unittest.TestCase):
         res = json.loads(h.wfile.getvalue().decode("utf-8"))
         self.assertEqual(res["events"][0]["telephone"].replace(" ", ""), "0678155798")
 
+    def test_pro_rdv_annuler_calls_apps_script_delete(self):
+        import io
+        body = json.dumps({
+            "eventId": "ev_del_1",
+            "nom_animal": "Taïgo Shibainou",
+            "telephone": "0612345678",
+            "date": "2026-12-04",
+            "envoyer_sms": False,
+        }).encode("utf-8")
+        h = object.__new__(ws.WebhookHTTPHandler)
+        h.path = "/api/pro/rdv/annuler"
+        h.headers = {"Content-Length": str(len(body)), "X-Pro-Pin": ws.PRO_PIN}
+        h.rfile = io.BytesIO(body)
+        h.wfile = io.BytesIO()
+        codes = []
+        h.send_response = lambda c: codes.append(c)
+        h.send_header = lambda k, v: None
+        h.end_headers = lambda: None
+
+        mock_r = MagicMock()
+        mock_r.json.return_value = {"status": "success", "deleted_count": 1, "message": "Supprimé"}
+        with patch.object(ws.requests, "post", return_value=mock_r) as mock_post:
+            h.do_POST()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res["status"], "success")
+        sent_payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["action"], "delete")
+        self.assertEqual(sent_payload["eventId"], "ev_del_1")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

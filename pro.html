@@ -440,6 +440,26 @@
     </div>
   </div>
 
+  <!-- MODAL ANNULER RDV -->
+  <div id="modal-cancel" class="modal-backdrop" onclick="if(event.target===this)fermerModalAnnuler()">
+    <div class="modal-sheet">
+      <h3 style="margin:0 0 6px;">🗑️ Annuler ce rendez-vous ?</h3>
+      <div id="mcx-label" style="font-size:14px; color:var(--text); font-weight:600; margin-bottom:10px;"></div>
+      <input type="hidden" id="mcx-id">
+      <input type="hidden" id="mcx-date">
+      <input type="hidden" id="mcx-animal">
+      <input type="hidden" id="mcx-tel">
+      <label id="mcx-sms-wrap" style="display:flex; align-items:center; gap:8px; text-transform:none; font-size:14px; color:var(--text); margin-top:10px;">
+        <input type="checkbox" id="mcx-sms" style="width:18px; height:18px;">
+        <span id="mcx-sms-txt">📲 Prévenir le client par SMS</span>
+      </label>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:16px;">
+        <button type="button" class="btn btn-outline" onclick="fermerModalAnnuler()">Garder</button>
+        <button type="button" id="mcx-btn" class="btn btn-danger" onclick="confirmerAnnuler()">🗑️ Supprimer</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -449,6 +469,9 @@
     let searchTimer = null;
     let rdvCat = 'B';
     let modalCat = 'B';
+    let CLIENT_LIST = [];
+    let SUGGEST_LIST = [];
+    let AGENDA_EVENTS = [];
 
     function toast(msg) {
       const t = document.getElementById('toast');
@@ -543,12 +566,12 @@
         listEl.innerHTML = '<div class="card" style="text-align:center; color:var(--muted);">Aucune fiche trouvée. Cliquez sur ➕ Fiche pour en créer une.</div>';
         return;
       }
-      listEl.innerHTML = data.clients.map(c => {
+      CLIENT_LIST = data.clients;
+      listEl.innerHTML = CLIENT_LIST.map((c, idx) => {
         const cat = (c.cat || 'B').toUpperCase();
         const tel = (c.tel || '').trim();
         const telLink = tel && tel.toLowerCase() !== 'a renseigner'
           ? `<a class="btn btn-outline btn-sm" href="tel:${esc(tel.replace(/\s+/g,''))}">📞 ${esc(tel)}</a>` : '';
-        const payloadJson = esc(JSON.stringify(c));
         return `<div class="card">
           <div class="card-top">
             <div>
@@ -560,8 +583,8 @@
           </div>
           <div class="card-actions">
             ${telLink}
-            <button class="btn btn-outline btn-sm" onclick='ouvrirModalClient(${payloadJson})'>✏️ Modifier</button>
-            <button class="btn btn-primary btn-sm" onclick='preparerRdvDepuisFiche(${payloadJson})'>📅 Prendre RDV</button>
+            <button class="btn btn-outline btn-sm" onclick="ouvrirModalClient(CLIENT_LIST[${idx}])">✏️ Modifier</button>
+            <button class="btn btn-primary btn-sm" onclick="preparerRdvDepuisFiche(CLIENT_LIST[${idx}])">📅 Prendre RDV</button>
           </div>
         </div>`;
       }).join('');
@@ -644,8 +667,9 @@
       try {
         const data = await apiFetch('/api/pro/clients?q=' + encodeURIComponent(q));
         if (!data.clients || data.clients.length === 0) { box.style.display = 'none'; return; }
-        box.innerHTML = data.clients.slice(0, 6).map(c =>
-          `<div class="quick-item" onclick='selectionnerPourRdv(${esc(JSON.stringify(c))})'><strong>${esc(c.nom_animal)}</strong> · ${esc(c.nom_maitre)} (${esc(c.race)} · Cat. ${esc(c.cat)})</div>`
+        SUGGEST_LIST = data.clients.slice(0, 6);
+        box.innerHTML = SUGGEST_LIST.map((c, idx) =>
+          `<div class="quick-item" onclick="selectionnerPourRdv(SUGGEST_LIST[${idx}])"><strong>${esc(c.nom_animal)}</strong> · ${esc(c.nom_maitre)} (${esc(c.race)} · Cat. ${esc(c.cat)})</div>`
         ).join('');
         box.style.display = 'block';
       } catch (e) {}
@@ -729,14 +753,15 @@
           list.innerHTML = '<div class="card">Aucun rendez-vous à venir sur les 35 prochains jours.</div>';
           return;
         }
+        AGENDA_EVENTS = data.events;
         const byDay = {};
-        data.events.forEach(ev => { (byDay[ev.date] = byDay[ev.date] || []).push(ev); });
+        AGENDA_EVENTS.forEach((ev, idx) => { (byDay[ev.date] = byDay[ev.date] || []).push({ ev, idx }); });
         list.innerHTML = Object.keys(byDay).sort().map(d => {
-          const evs = byDay[d];
-          const head = `<div class="day-header"><span>📅 ${esc(evs[0].date_fr)}</span><span class="day-pill">${esc(evs[0].secteur)} · ${evs.length} RDV</span></div>`;
-          const cards = evs.map(ev => {
-            const evJson = esc(JSON.stringify(ev));
-            const telBtn = ev.telephone ? `<a class="btn btn-outline btn-sm" href="tel:${esc(ev.telephone)}">📞 ${esc(ev.telephone)}</a>` : '';
+          const items = byDay[d];
+          const firstEv = items[0].ev;
+          const head = `<div class="day-header"><span>📅 ${esc(firstEv.date_fr)}</span><span class="day-pill">${esc(firstEv.secteur)} · ${items.length} RDV</span></div>`;
+          const cards = items.map(({ ev, idx }) => {
+            const telBtn = ev.telephone ? `<a class="btn btn-outline btn-sm" href="tel:${esc(ev.telephone.replace(/\s+/g,''))}">📞 ${esc(ev.telephone)}</a>` : '';
             return `<div class="card">
               <div class="card-top">
                 <div>
@@ -750,8 +775,8 @@
               </div>
               <div class="card-actions">
                 ${telBtn}
-                <button class="btn btn-outline btn-sm" onclick='ouvrirModalMove(${evJson})'>🔄 Déplacer</button>
-                <button class="btn btn-danger btn-sm" onclick='annulerRdv(${evJson})'>🗑️ Annuler</button>
+                <button class="btn btn-outline btn-sm" onclick="ouvrirModalMove(AGENDA_EVENTS[${idx}])">🔄 Déplacer</button>
+                <button class="btn btn-danger btn-sm" onclick="ouvrirModalAnnuler(AGENDA_EVENTS[${idx}])">🗑️ Annuler</button>
               </div>
             </div>`;
           }).join('');
@@ -808,28 +833,55 @@
       }
     }
 
-    async function annulerRdv(ev) {
-      if (!confirm(`Supprimer ce rendez-vous de Google Agenda ?\n\n${ev.date_fr} à ${ev.heure_debut}\n${ev.title}`)) return;
-      const envoyerSms = ev.telephone ? confirm(`Envoyer aussi le SMS d'annulation au ${ev.telephone} ?`) : false;
+    function ouvrirModalAnnuler(ev) {
+      document.getElementById('mcx-id').value = ev.id || '';
+      document.getElementById('mcx-date').value = ev.date || '';
+      document.getElementById('mcx-animal').value = (ev.title || '').split('\n').pop();
+      const tel = (ev.telephone || '').trim();
+      document.getElementById('mcx-tel').value = tel;
+      document.getElementById('mcx-label').textContent = `${ev.date_fr} à ${ev.heure_debut} — ${ev.title}`;
+      const smsWrap = document.getElementById('mcx-sms-wrap');
+      const smsChk = document.getElementById('mcx-sms');
+      const isMobile = /^0[67]/.test(tel.replace(/\s+/g, ''));
+      if (isMobile) {
+        smsWrap.style.display = 'flex';
+        document.getElementById('mcx-sms-txt').textContent = `📲 Prévenir le client par SMS (${tel})`;
+        smsChk.checked = true;
+      } else {
+        smsWrap.style.display = 'none';
+        smsChk.checked = false;
+      }
+      document.getElementById('modal-cancel').classList.add('open');
+    }
+    function fermerModalAnnuler() { document.getElementById('modal-cancel').classList.remove('open'); }
+
+    async function confirmerAnnuler() {
+      const btn = document.getElementById('mcx-btn');
+      btn.disabled = true;
+      btn.textContent = 'Suppression...';
       try {
         const res = await apiFetch('/api/pro/rdv/annuler', {
           method: 'POST',
           body: JSON.stringify({
-            eventId: ev.id,
-            nom_animal: (ev.title || '').split('\n').pop(),
-            telephone: ev.telephone || '',
-            date: ev.date,
-            envoyer_sms: envoyerSms,
+            eventId: document.getElementById('mcx-id').value,
+            nom_animal: document.getElementById('mcx-animal').value,
+            telephone: document.getElementById('mcx-tel').value,
+            date: document.getElementById('mcx-date').value,
+            envoyer_sms: document.getElementById('mcx-sms').checked,
           })
         });
         if (res.status === 'success') {
-          toast('🗑️ Rendez-vous annulé !');
+          fermerModalAnnuler();
+          toast('🗑️ Rendez-vous supprimé de Google Agenda !');
           chargerAgenda();
         } else {
           toast('❌ ' + (res.message || 'Impossible d\'annuler'));
         }
       } catch (e) {
         toast('❌ Erreur réseau');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🗑️ Supprimer';
       }
     }
 
