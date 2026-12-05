@@ -620,7 +620,6 @@ function doPost(e) {
         event_id: deletedId
       };
       logHistoriqueReservation(delMeta);
-      if (delMeta.source === "web") notifierSandrineEmail(delMeta);
 
       return jsonOut({
         status: "success",
@@ -689,7 +688,6 @@ function doPost(e) {
         event_id: evMove.getId()
       };
       logHistoriqueReservation(moveMeta);
-      if (moveMeta.source === "web") notifierSandrineEmail(moveMeta);
 
       return jsonOut({
         status: "success",
@@ -753,7 +751,6 @@ function doPost(e) {
       event_id: event.getId()
     };
     logHistoriqueReservation(createMeta);
-    if (createSource === "web") notifierSandrineEmail(createMeta);
 
     return jsonOut({ status: "success", eventId: event.getId() });
 

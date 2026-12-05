@@ -1126,12 +1126,13 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertIn('id="tab-historique"', pro_html)
         self.assertIn("chargerHistorique", pro_html)
         self.assertRegex(pro_html, r"nav\.bottom-nav\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*1fr\)")
-        self.assertIn("SANDRINE_EMAIL", gas_js)
-        self.assertIn("sandyhiriart@gmail.com", gas_js)
         self.assertIn("Historique_Reservations", gas_js)
         self.assertIn("get_historique_rdv", gas_js)
         self.assertIn("delete_client", gas_js)
         self.assertIn("function deleteCustomClient", gas_js)
+        self.assertNotIn("notifierSandrineEmail(delMeta)", gas_js)
+        self.assertNotIn("notifierSandrineEmail(moveMeta)", gas_js)
+        self.assertNotIn("notifierSandrineEmail(createMeta)", gas_js)
         self.assertIn('id="btn-delete-client"', pro_html)
         self.assertIn('id="rdv-heure-select"', pro_html)
         self.assertIn('id="mm-heure-select"', pro_html)
@@ -1218,12 +1219,18 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertEqual(auger[0]["nom_animal"], "Régis")
         self.assertEqual(auger[0]["cat"], "A")
         self.assertEqual(auger[0]["duree"], "0h30")
-        self.assertEqual(auger[0]["tel"], "06 74 57 58 00")
-        self.assertEqual(auger[0]["tels_clean"], ["0674575800"])
+        self.assertEqual(auger[0]["tel"], "06 30 93 32 04")
+        self.assertEqual(auger[0]["tels_clean"], ["0630933204"])
+
+        cooper = [c for c in raw_db if c.get("id") == "CANIN-0094"]
+        self.assertEqual(len(cooper), 1)
+        self.assertEqual(cooper[0]["nom_maitre"], "Christophe")
+        self.assertEqual(cooper[0]["nom_animal"], "Cooper")
+        self.assertEqual(cooper[0]["tel"], "06 74 57 58 00")
+        self.assertEqual(cooper[0]["tels_clean"], ["0674575800"])
 
         self.assertFalse(any(c.get("id") == "CANIN-0557" for c in raw_db))
         self.assertNotIn("0669740093", raw_txt.replace(" ", ""))
-        self.assertNotIn("0630933204", raw_txt.replace(" ", ""))
 
     def test_pro_clients_phone_search_no_cross_number_false_positive(self):
         orig_db = list(ws.CLIENTS_DB)
