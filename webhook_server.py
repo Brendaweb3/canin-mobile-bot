@@ -1808,6 +1808,57 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     self._send_json(500, {"status": "error", "message": str(e_pro)})
                 return
 
+            if path_only == "/api/pro/client/delete":
+                if not self._check_pro_pin():
+                    return
+                try:
+                    payload = json.loads(post_data.decode("utf-8"))
+                    cid = (payload.get("id") or "").strip()
+                    nom_a = (payload.get("nom_animal") or "").strip()
+                    nom_m = (payload.get("nom_maitre") or "").strip()
+                    if not cid and not nom_a:
+                        self._send_json(400, {"status": "error", "message": "Identifiant ou nom d'animal requis."})
+                        return
+
+                    import unicodedata
+                    def _n_del(s):
+                        return "".join(ch for ch in unicodedata.normalize("NFD", (s or "").strip().lower()) if unicodedata.category(ch) != "Mn")
+
+                    removed_count = 0
+                    with CLIENTS_LOCK:
+                        new_db = []
+                        for ex in CLIENTS_DB:
+                            match_id = bool(cid and ex.get("id") == cid)
+                            match_name = bool(nom_a and nom_m and _n_del(ex.get("nom_animal", "")) == _n_del(nom_a) and _n_del(ex.get("nom_maitre", "")) == _n_del(nom_m))
+                            if match_id or match_name:
+                                removed_count += 1
+                                continue
+                            new_db.append(ex)
+                        if removed_count > 0:
+                            CLIENTS_DB[:] = new_db
+                            _atomic_write_json(CLIENTS_PATH, CLIENTS_DB)
+
+                    r_del = _post_apps_script({
+                        "action": "delete_client",
+                        "id": cid,
+                        "nom_animal": nom_a,
+                        "nom_maitre": nom_m,
+                    }, timeout=15)
+                    log(f"[PRO CLIENT DELETE] id={cid} animal={nom_a} local={removed_count} apps_script={r_del.get('status')}")
+                    if r_del.get("http_status") == 502:
+                        self._send_json(502, {"status": "error", "message": r_del.get("message", "Erreur Google Apps Script.")})
+                        return
+                    self._send_json(200, {
+                        "status": "success",
+                        "deleted_local": removed_count,
+                        "deleted_sheet": bool(r_del.get("deleted", False)),
+                        "message": f"Fiche supprimée ({nom_a or cid})."
+                    })
+                except Exception as e_pro:
+                    log(f"[PRO CLIENT DELETE ERROR] : {e_pro}")
+                    self._send_json(500, {"status": "error", "message": str(e_pro)})
+                return
+
             if path_only == "/api/pro/rdv/creer":
                 if not self._check_pro_pin():
                     return

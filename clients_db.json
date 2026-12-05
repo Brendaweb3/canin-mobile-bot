@@ -2849,7 +2849,7 @@
   },
   {
     "id": "CANIN-0204",
-    "nom_maitre": "Sorondo (même tél 06 78 15 57 98)",
+    "nom_maitre": "Sorondo",
     "nom_animal": "Indy",
     "espece": "Chien",
     "race": "Yorkshire",
@@ -8510,20 +8510,6 @@
     "tel": "06 71 23 37 44",
     "tels_clean": [
       "0671233744"
-    ]
-  },
-  {
-    "id": "CANIN-0608",
-    "nom_maitre": "Sorondo",
-    "nom_animal": "Indy (même tél 06 78 15 57 98)",
-    "espece": "Chien",
-    "race": "Yorkshire",
-    "cat": "B",
-    "duree": "1h00",
-    "secteur": "Urrugne",
-    "tel": "06 78 15 57 98",
-    "tels_clean": [
-      "0678155798"
     ]
   },
   {

@@ -1,7 +1,7 @@
 // =========================================================================
 // GOOGLE APPS SCRIPT POUR LA CANIN MOBILE (SANDRINE HIRIART)
 // Agenda ID : 7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com
-// Version 14 : Multi-agendas + Sheets storage + LockService + Historique_Reservations + Email Sandrine
+// Version 15 : Multi-agendas + Sheets storage + LockService + Historique_Reservations + Email Sandrine + delete_client
 // =========================================================================
 
 var CALENDAR_ID = "7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com";
@@ -103,6 +103,38 @@ function extractPhoneFromText(txt) {
   if (!txt) return "";
   var m = txt.toString().match(/(?:(?:\+33|0033)[\s.]?|0)[1-9](?:[\s.]?\d{2}){4}/);
   return m ? m[0].replace(/\s+/g, "") : "";
+}
+
+function deleteCustomClient(c) {
+  var reqId = (c.id || "").toString().trim();
+  var nomM = (c.nom_maitre || "").toString().trim();
+  var nomA = (c.nom_animal || "").toString().trim();
+  if (!reqId && !nomA) {
+    return { status: "error", message: "Identifiant ou nom d'animal requis" };
+  }
+  try {
+    var ss = getOrCreateOverridesSheet();
+    var sh = getOrCreateClientsSheet(ss);
+    var rows = sh.getDataRange().getValues();
+    var deletedAny = false;
+    for (var i = rows.length - 1; i >= 1; i--) {
+      var rowId = (rows[i][0] || "").toString().trim();
+      var rowMaitre = normalizeText(rows[i][1]);
+      var rowAnimal = normalizeText(rows[i][2]);
+      var matchById = reqId && rowId === reqId;
+      var matchByName = nomA && nomM && rowAnimal === normalizeText(nomA) && rowMaitre === normalizeText(nomM);
+      if (matchById || matchByName) {
+        sh.deleteRow(i + 1);
+        deletedAny = true;
+      }
+    }
+    if (deletedAny) {
+      return { status: "success", deleted: true, message: "Fiche supprimée de Clients_Ajoutes" };
+    }
+    return { status: "success", deleted: false, message: "Absente de Clients_Ajoutes" };
+  } catch (eDel) {
+    return { status: "error", message: eDel.toString() };
+  }
 }
 
 function loadCategoryOverrides() {
@@ -533,6 +565,10 @@ function doPost(e) {
     // 0bis. ACTION CRÉATION NOUVEAU CLIENT (PERSISTANCE GOOGLE + SHEET)
     if (data.action === "save_client") {
       return jsonOut(saveCustomClient(data));
+    }
+
+    if (data.action === "delete_client") {
+      return jsonOut(deleteCustomClient(data));
     }
 
     // 0ter. ACTION REPEINTURE DES ANCIENS RDV BLEUS ("9") ET VERT FONCÉ ("10") EN AVOCAT ("2")

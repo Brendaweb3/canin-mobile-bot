@@ -582,6 +582,14 @@
         <button type="button" class="btn btn-outline" onclick="fermerModalClient()">Annuler</button>
         <button type="button" id="mc-save-btn" class="btn btn-primary" onclick="sauvegarderClient()">💾 Enregistrer</button>
       </div>
+      <button type="button" id="btn-delete-client" class="btn btn-danger btn-block" style="display:none; margin-top:10px;" onclick="demanderSuppressionClient()">🗑️ Supprimer cette fiche</button>
+      <div id="mc-delete-confirm" style="display:none; margin-top:10px; padding:12px; border-radius:12px; background:#fef2f2; border:1px solid #fecaca;">
+        <div id="mc-delete-msg" style="font-size:13px; font-weight:700; color:#991b1b; margin-bottom:10px;"></div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="annulerSuppressionClient()">Garder</button>
+          <button type="button" id="mc-delete-yes" class="btn btn-danger btn-sm" onclick="supprimerClient()">Oui, supprimer</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -807,10 +815,52 @@
       document.getElementById('mc-race').value = c?.race || '';
       document.getElementById('mc-secteur').value = (c?.secteur && c.secteur.includes('Saint-Pée')) ? 'Saint-Pée-sur-Nivelle' : 'Urrugne';
       choisirCatModal((c?.cat || 'B').toUpperCase());
+      document.getElementById('mc-delete-confirm').style.display = 'none';
+      document.getElementById('btn-delete-client').style.display = (c && c.id) ? 'flex' : 'none';
       document.getElementById('modal-client').classList.add('open');
     }
 
     function fermerModalClient() { document.getElementById('modal-client').classList.remove('open'); }
+
+    function demanderSuppressionClient() {
+      const nomA = document.getElementById('mc-animal').value.trim() || 'ce client';
+      document.getElementById('mc-delete-msg').textContent = `Supprimer définitivement la fiche de ${nomA} ?`;
+      document.getElementById('btn-delete-client').style.display = 'none';
+      document.getElementById('mc-delete-confirm').style.display = 'block';
+    }
+
+    function annulerSuppressionClient() {
+      document.getElementById('mc-delete-confirm').style.display = 'none';
+      const cid = (document.getElementById('mc-id').value || '').trim();
+      document.getElementById('btn-delete-client').style.display = cid ? 'flex' : 'none';
+    }
+
+    async function supprimerClient() {
+      const btn = document.getElementById('mc-delete-yes');
+      const cid = (document.getElementById('mc-id').value || '').trim();
+      const nom_animal = document.getElementById('mc-animal').value.trim();
+      const nom_maitre = document.getElementById('mc-maitre').value.trim();
+      btn.disabled = true;
+      btn.textContent = 'Suppression...';
+      try {
+        const res = await apiFetch('/api/pro/client/delete', {
+          method: 'POST',
+          body: JSON.stringify({ id: cid, nom_animal, nom_maitre })
+        });
+        if (res.status === 'success') {
+          fermerModalClient();
+          toast('🗑️ Fiche supprimée !');
+          chargerClients();
+        } else {
+          toast('❌ ' + (res.message || 'Suppression impossible'));
+        }
+      } catch (e) {
+        toast('❌ Erreur réseau');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Oui, supprimer';
+      }
+    }
 
     async function sauvegarderClient() {
       const btn = document.getElementById('mc-save-btn');

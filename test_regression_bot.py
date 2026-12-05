@@ -1130,6 +1130,50 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertIn("sandyhiriart@gmail.com", gas_js)
         self.assertIn("Historique_Reservations", gas_js)
         self.assertIn("get_historique_rdv", gas_js)
+        self.assertIn("delete_client", gas_js)
+        self.assertIn("function deleteCustomClient", gas_js)
+        self.assertIn('id="btn-delete-client"', pro_html)
+
+    def test_pro_client_delete_and_sorondo_dedup(self):
+        import os
+        # 1. Vérifier la déduplication Sorondo / Indy dans clients_db.json
+        db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clients_db.json")
+        with open(db_path, "r", encoding="utf-8") as f:
+            raw_db = json.load(f)
+        sorondo_entries = [c for c in raw_db if "sorondo" in (c.get("nom_maitre") or "").lower()]
+        self.assertEqual(len(sorondo_entries), 1)
+        self.assertEqual(sorondo_entries[0]["id"], "CANIN-0204")
+        self.assertEqual(sorondo_entries[0]["nom_maitre"], "Sorondo")
+
+        # 2. PIN requis sur /api/pro/client/delete
+        h_no, codes_no = self._make_post_handler("/api/pro/client/delete", {"id": "CANIN-FAKE"})
+        h_no.do_POST()
+        self.assertEqual(codes_no[0], 401)
+
+        # 3. Suppression en mémoire (copie temporaire) + appel Apps Script delete_client
+        fake_entry = {"id": "CANIN-TEST-DEL", "nom_animal": "TestDel", "nom_maitre": "OwnerDel"}
+        orig_db = list(ws.CLIENTS_DB)
+        ws.CLIENTS_DB.append(fake_entry)
+        try:
+            mock_r = MagicMock(status_code=200)
+            mock_r.json.return_value = {"status": "success", "deleted": True}
+            h_ok, codes_ok = self._make_post_handler("/api/pro/client/delete", {
+                "id": "CANIN-TEST-DEL",
+                "nom_animal": "TestDel",
+                "nom_maitre": "OwnerDel",
+            }, pin=ws.PRO_PIN)
+            with patch.object(ws, "_atomic_write_json") as mock_write, \
+                 patch.object(ws.requests, "post", return_value=mock_r) as mock_post:
+                h_ok.do_POST()
+            self.assertEqual(codes_ok[0], 200)
+            res = json.loads(h_ok.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["deleted_local"], 1)
+            self.assertFalse(any(c.get("id") == "CANIN-TEST-DEL" for c in ws.CLIENTS_DB))
+            mock_write.assert_called_once()
+            self.assertEqual(mock_post.call_args.kwargs["json"]["action"], "delete_client")
+        finally:
+            ws.CLIENTS_DB[:] = orig_db
 
 
 if __name__ == "__main__":
