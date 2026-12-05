@@ -507,9 +507,11 @@
             </div>
             <div>
               <label>Heure *</label>
-              <input type="time" id="rdv-heure" class="input" value="09:00" step="900">
+              <select id="rdv-heure-select" onchange="onCreneauSelectChange('rdv-heure-select', 'rdv-heure')"></select>
+              <input type="time" id="rdv-heure" class="input" value="09:00" step="900" style="display:none; margin-top:6px;">
             </div>
           </div>
+          <div id="rdv-heure-info" style="font-size:12px; color:var(--muted); font-weight:600; margin-top:4px;"></div>
 
           <label>Secteur</label>
           <select id="rdv-secteur">
@@ -604,9 +606,14 @@
       <input type="hidden" id="mm-tel">
       <input type="hidden" id="mm-dur">
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-        <div><label>Nouvelle date</label><input type="date" id="mm-date" class="input"></div>
-        <div><label>Nouvelle heure</label><input type="time" id="mm-heure" class="input" step="900"></div>
+        <div><label>Nouvelle date</label><input type="date" id="mm-date" class="input" onchange="majCreneauxMove()"></div>
+        <div>
+          <label>Nouvelle heure</label>
+          <select id="mm-heure-select" onchange="onCreneauSelectChange('mm-heure-select', 'mm-heure')"></select>
+          <input type="time" id="mm-heure" class="input" step="900" style="display:none; margin-top:6px;">
+        </div>
       </div>
+      <div id="mm-heure-info" style="font-size:12px; color:var(--muted); font-weight:600; margin-top:4px;"></div>
       <label style="margin-top:12px;">Durée du rendez-vous</label>
       <div class="cat-grid" id="mm-dur-grid">
         <button type="button" class="cat-btn" data-dur="30" onclick="choisirDureeMove(30)">30 min</button>
@@ -659,6 +666,8 @@
     let CLIENT_LIST = [];
     let SUGGEST_LIST = [];
     let AGENDA_EVENTS = [];
+    let AGENDA_LOADED = false;
+    const CRENEAUX_SLOTS = [540, 570, 600, 630, 660, 690, 720, 750, 840, 870, 900, 930, 960, 990, 1020, 1050];
     let agendaView = 'week';
 
     function formatLocalDate(d) {
@@ -747,6 +756,7 @@
       document.getElementById('nav-' + name).classList.add('active');
       if (name === 'agenda') chargerAgenda();
       if (name === 'historique') chargerHistorique();
+      if (name === 'rdv') majCreneauxRdv();
     }
 
     function debouncedSearch() {
@@ -900,6 +910,7 @@
     function choisirCatRdv(c) {
       rdvCat = c;
       document.querySelectorAll('#rdv-cat-grid .cat-btn').forEach(b => b.classList.toggle('active', b.dataset.cat === c));
+      majCreneauxRdv();
     }
 
     function preparerRdvDepuisFiche(c) {
@@ -947,6 +958,149 @@
       const d = new Date(val + 'T12:00:00');
       const wd = d.getDay(); // 0=Dim, 4=Jeu, 5=Ven
       document.getElementById('rdv-secteur').value = (wd === 4 || wd === 5) ? 'Saint-Pée-sur-Nivelle' : 'Urrugne';
+      majCreneauxRdv();
+    }
+
+    function hhmmToMin(t) {
+      const parts = String(t || '').split(':').map(Number);
+      if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+        return parts[0] * 60 + parts[1];
+      }
+      return 0;
+    }
+
+    function formatSlotDuree(dur) {
+      if (dur < 60) return dur + ' min';
+      const h = Math.floor(dur / 60);
+      const m = dur % 60;
+      return `${h}h${String(m).padStart(2, '0')}`;
+    }
+
+    function onCreneauSelectChange(selectId, customInputId) {
+      const sel = document.getElementById(selectId);
+      const inp = document.getElementById(customInputId);
+      if (!sel || !inp) return;
+      inp.style.display = sel.value === '__custom__' ? 'block' : 'none';
+    }
+
+    function getSelectedHoraire(selectId, customInputId) {
+      const sel = document.getElementById(selectId);
+      const inp = document.getElementById(customInputId);
+      if (!sel) return (inp ? inp.value : '').trim();
+      if (sel.value === '__custom__') return (inp ? inp.value : '').trim();
+      return (sel.value || '').trim();
+    }
+
+    async function assurerAgendaCharge(force = false) {
+      if (AGENDA_LOADED && !force) return true;
+      try {
+        const data = await apiFetch('/api/pro/agenda');
+        if (data.status === 'success') {
+          AGENDA_EVENTS = data.events || [];
+          AGENDA_LOADED = true;
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    async function remplirSelectCreneaux({ selectId, customInputId, infoId, dateStr, dureeMinutes, excludeEventId = '', preferredTime = '' }) {
+      const sel = document.getElementById(selectId);
+      const infoEl = document.getElementById(infoId);
+      const customInp = document.getElementById(customInputId);
+      if (!sel) return;
+      if (!dateStr) {
+        sel.innerHTML = '<option value="__custom__">🕒 Choisir une date d\'abord...</option>';
+        if (infoEl) infoEl.textContent = '';
+        return;
+      }
+      if (!AGENDA_LOADED) {
+        sel.innerHTML = '<option value="">Chargement des créneaux...</option>';
+        if (infoEl) infoEl.textContent = 'Synchronisation avec Google Agenda...';
+        await assurerAgendaCharge();
+      }
+      const dur = Number(dureeMinutes) || 60;
+      const dayEvents = AGENDA_EVENTS.filter(ev => ev.date === dateStr && (!excludeEventId || ev.id !== excludeEventId));
+      const isAllDayBlocked = dayEvents.some(ev => Boolean(ev.allDay));
+
+      let optionsHtml = '';
+      let firstFree = '';
+      const freeValues = new Set();
+      let freeCount = 0;
+
+      CRENEAUX_SLOTS.forEach(s => {
+        const h = Math.floor(s / 60);
+        const m = s % 60;
+        const val = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        const lbl = `${String(h).padStart(2, '0')}h${String(m).padStart(2, '0')}`;
+        if (isAllDayBlocked) {
+          optionsHtml += `<option value="${val}" disabled>⛔ ${lbl} — Journée bloquée</option>`;
+          return;
+        }
+        const conflict = dayEvents.find(ev => {
+          const evS = hhmmToMin(ev.heure_debut);
+          const evE = Math.max(evS + 15, hhmmToMin(ev.heure_fin));
+          return s < evE && (s + dur) > evS;
+        });
+        if (conflict) {
+          const shortTitle = (conflict.title || 'RDV').split('\n').pop().split('(')[0].trim().slice(0, 18);
+          optionsHtml += `<option value="${val}" disabled>⛔ ${lbl} — Pris (${esc(shortTitle)})</option>`;
+        } else {
+          optionsHtml += `<option value="${val}">✅ ${lbl} — Libre</option>`;
+          freeValues.add(val);
+          freeCount++;
+          if (!firstFree) firstFree = val;
+        }
+      });
+
+      optionsHtml += '<option value="__custom__">🕒 Autre horaire (saisie libre)...</option>';
+      sel.innerHTML = optionsHtml;
+
+      if (preferredTime && freeValues.has(preferredTime)) {
+        sel.value = preferredTime;
+      } else if (preferredTime && /^\d{2}:\d{2}$/.test(preferredTime) && !CRENEAUX_SLOTS.some(s => `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}` === preferredTime)) {
+        sel.value = '__custom__';
+        if (customInp) customInp.value = preferredTime;
+      } else if (firstFree) {
+        sel.value = firstFree;
+      } else {
+        sel.value = '__custom__';
+      }
+      onCreneauSelectChange(selectId, customInputId);
+
+      if (infoEl) {
+        const durLbl = formatSlotDuree(dur);
+        infoEl.textContent = freeCount > 0
+          ? `${freeCount} créneau${freeCount > 1 ? 'x' : ''} libre${freeCount > 1 ? 's' : ''} sur ${CRENEAUX_SLOTS.length} pour ${durLbl}`
+          : `⚠️ Journée complète pour cette durée (${durLbl})`;
+      }
+    }
+
+    function majCreneauxRdv() {
+      const dateStr = (document.getElementById('rdv-date')?.value || '').trim();
+      const dur = DUREES[rdvCat] || 60;
+      remplirSelectCreneaux({
+        selectId: 'rdv-heure-select',
+        customInputId: 'rdv-heure',
+        infoId: 'rdv-heure-info',
+        dateStr,
+        dureeMinutes: dur
+      });
+    }
+
+    function majCreneauxMove(preferredTime = '') {
+      const dateStr = (document.getElementById('mm-date')?.value || '').trim();
+      const dur = Number(document.getElementById('mm-dur')?.value || 60);
+      const excludeEventId = (document.getElementById('mm-id')?.value || '').trim();
+      remplirSelectCreneaux({
+        selectId: 'mm-heure-select',
+        customInputId: 'mm-heure',
+        infoId: 'mm-heure-info',
+        dateStr,
+        dureeMinutes: dur,
+        excludeEventId,
+        preferredTime
+      });
     }
 
     async function creerRdv() {
@@ -954,7 +1108,7 @@
       const btn = document.getElementById('btn-creer-rdv');
       const nom_animal = document.getElementById('rdv-animal').value.trim();
       const date_proposee = document.getElementById('rdv-date').value;
-      const heure_debut = document.getElementById('rdv-heure').value;
+      const heure_debut = getSelectedHoraire('rdv-heure-select', 'rdv-heure');
       if (!nom_animal || !date_proposee || !heure_debut) {
         fb.className = 'alert-box alert-err';
         fb.textContent = 'Merci de renseigner animal, date et heure.';
@@ -985,6 +1139,8 @@
           fb.textContent = '✅ ' + res.message;
           fb.style.display = 'block';
           toast('✅ RDV inscrit dans Google Agenda !');
+          await assurerAgendaCharge(true);
+          majCreneauxRdv();
         } else {
           fb.className = 'alert-box alert-err';
           fb.textContent = '❌ ' + (res.message || 'Créneau indisponible');
@@ -1290,6 +1446,7 @@
           return;
         }
         AGENDA_EVENTS = data.events || [];
+        AGENDA_LOADED = true;
         renderAgenda();
       } catch (e) {
         list.innerHTML = '<div class="card" style="color:#b91c1c;">Erreur de connexion à Google Agenda.</div>';
@@ -1353,6 +1510,7 @@
       document.querySelectorAll('#mm-dur-grid .cat-btn').forEach(b => {
         b.classList.toggle('active', Number(b.dataset.dur) === durVal);
       });
+      majCreneauxMove();
     }
 
     function ouvrirModalMove(ev) {
@@ -1360,17 +1518,22 @@
       document.getElementById('mm-old-date').value = ev.date;
       document.getElementById('mm-animal').value = (ev.title || '').split('\n').pop().split('(')[0].trim();
       document.getElementById('mm-tel').value = ev.telephone || '';
-      choisirDureeMove(ev.duree_minutes || 60);
+      const durVal = Number(ev.duree_minutes) || 60;
+      document.getElementById('mm-dur').value = durVal;
+      document.querySelectorAll('#mm-dur-grid .cat-btn').forEach(b => {
+        b.classList.toggle('active', Number(b.dataset.dur) === durVal);
+      });
       document.getElementById('mm-date').value = ev.date;
       document.getElementById('mm-heure').value = ev.heure_debut;
       document.getElementById('mm-label').textContent = `${ev.date_fr} à ${ev.heure_debut} — ${ev.title}`;
       document.getElementById('modal-move').classList.add('open');
+      majCreneauxMove(ev.heure_debut);
     }
     function fermerModalMove() { document.getElementById('modal-move').classList.remove('open'); }
 
     async function confirmerMove() {
       const new_date = (document.getElementById('mm-date').value || '').trim();
-      const new_heure = (document.getElementById('mm-heure').value || '').trim();
+      const new_heure = getSelectedHoraire('mm-heure-select', 'mm-heure');
       if (!new_date || !new_heure) {
         toast('❌ Merci de renseigner la nouvelle date et heure.');
         return;

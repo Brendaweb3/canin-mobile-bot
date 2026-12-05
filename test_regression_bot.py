@@ -1133,6 +1133,11 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertIn("delete_client", gas_js)
         self.assertIn("function deleteCustomClient", gas_js)
         self.assertIn('id="btn-delete-client"', pro_html)
+        self.assertIn('id="rdv-heure-select"', pro_html)
+        self.assertIn('id="mm-heure-select"', pro_html)
+        self.assertIn("remplirSelectCreneaux", pro_html)
+        self.assertIn("CRENEAUX_SLOTS", pro_html)
+        self.assertIn("Autre horaire (saisie libre)", pro_html)
 
     def test_pro_client_delete_and_sorondo_dedup(self):
         import os
