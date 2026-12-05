@@ -924,6 +924,7 @@ def trouver_premier_creneau_disponible(secteur: str, duree_minutes: int, cat: st
                 except Exception:
                     pass
             occupied.sort()
+            has_half_matin, has_half_aprem = _demi_journees_avec_demi_heure(occupied)
 
             # Plages horaires strictes de travail de Sandrine au camion :
             # Matin : Premier départ à 09h00 (540 min), fin de matinée à 13h00 (780 min)
@@ -942,6 +943,8 @@ def trouver_premier_creneau_disponible(secteur: str, duree_minutes: int, cat: st
                 is_matin = (s >= 540 and e <= 780)
                 is_aprem = (s >= 840 and e <= 1080)
                 if not (is_matin or is_aprem):
+                    continue
+                if s % 60 != 0 and ((is_matin and not has_half_matin) or (is_aprem and not has_half_aprem)):
                     continue
 
                 # RÈGLE CATÉGORIE C : Maximum 1 le matin et 1 l'après-midi
@@ -1442,6 +1445,19 @@ def process_message(msg):
             return
 
 
+def _demi_journees_avec_demi_heure(occupied: list) -> tuple:
+    """Retourne (has_half_matin, has_half_aprem) indiquant si une demi-heure (:30) est déjà ouverte."""
+    has_half_matin = any(
+        (occ_s < 780 and occ_e > 540) and ((occ_s % 60 == 30) or (occ_e % 60 == 30))
+        for occ_s, occ_e in occupied
+    )
+    has_half_aprem = any(
+        (occ_s < 1080 and occ_e > 840) and ((occ_s % 60 == 30) or (occ_e % 60 == 30))
+        for occ_s, occ_e in occupied
+    )
+    return has_half_matin, has_half_aprem
+
+
 def obtenir_tous_les_creneaux_disponibles(secteur: str, duree_minutes: int, cat: str = 'B', max_jours: int = 14) -> list:
     """Calcule tous les créneaux réels disponibles par jour pour l'affichage calendrier."""
     tz = _get_paris_tz()
@@ -1485,6 +1501,7 @@ def obtenir_tous_les_creneaux_disponibles(secteur: str, duree_minutes: int, cat:
                     except Exception:
                         pass
                 occupied.sort()
+                has_half_matin, has_half_aprem = _demi_journees_avec_demi_heure(occupied)
 
                 creneaux_jour = []
                 for s in [540, 570, 600, 630, 660, 690, 720, 750, 840, 870, 900, 930, 960, 990, 1020, 1050]:
@@ -1494,6 +1511,8 @@ def obtenir_tous_les_creneaux_disponibles(secteur: str, duree_minutes: int, cat:
                     is_matin = (s >= 540 and e <= 780)
                     is_aprem = (s >= 840 and e <= 1080)
                     if not (is_matin or is_aprem):
+                        continue
+                    if s % 60 != 0 and ((is_matin and not has_half_matin) or (is_aprem and not has_half_aprem)):
                         continue
                     if cat == "C":
                         if is_matin and cat_c_matin >= 1:
@@ -2134,6 +2153,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                             return
 
                         excl_id = payload.get("existing_event_id", "") if payload.get("doublon_decision", "").strip() == "replace" else ""
+                        occupied_res = []
                         for a in appts_day:
                             if excl_id and a.get("id") == excl_id:
                                 continue
@@ -2141,6 +2161,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                                 ah, am = map(int, a.get("time", "09:00:00")[:5].split(":"))
                                 occ_s = ah * 60 + am
                                 occ_e = occ_s + int(a.get("duration", 60))
+                                occupied_res.append((occ_s, occ_e))
                                 if not (e_min <= occ_s or s_min >= occ_e):
                                     self._send_json(200, {
                                         "status": "error",
@@ -2149,6 +2170,13 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                                     return
                             except Exception:
                                 pass
+                        has_half_matin, has_half_aprem = _demi_journees_avec_demi_heure(occupied_res)
+                        if s_min % 60 != 0 and ((is_matin and not has_half_matin) or (is_aprem and not has_half_aprem)):
+                            self._send_json(200, {
+                                "status": "error",
+                                "message": "Ce créneau en demi-heure n'est pas encore ouvert sur cette demi-journée."
+                            })
+                            return
                     else:
                         date_str, heure_str, dt_obj = trouver_premier_creneau_disponible(sec, dur, cat)
                         if not date_str:

@@ -878,14 +878,24 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertEqual(ws._parse_hour_safe("14:30:00"), 14)
 
     def test_api_reserver_replace_overlapping_own_slot_succeeds(self):
-        # 2026-12-01 est un mardi (Urrugne) ; on déplace ev_self de 10:00-11:00 vers 10:30-11:30
-        fake_live = [{
-            "id": "ev_self",
-            "start": "2026-12-01T10:00:00+01:00",
-            "end": "2026-12-01T11:00:00+01:00",
-            "title": "10h00 à 11h00\nRex (Dupont)",
-            "description": "Tél : 0612345678",
-        }]
+        # 2026-12-01 est un mardi (Urrugne) ; un RDV 09:00-09:30 ouvre les :30 du matin,
+        # et on déplace ev_self de 10:00-11:00 vers 10:30-11:30
+        fake_live = [
+            {
+                "id": "ev_cat_a",
+                "start": "2026-12-01T09:00:00+01:00",
+                "end": "2026-12-01T09:30:00+01:00",
+                "title": "09h00 à 09h30\nMimi",
+                "description": "",
+            },
+            {
+                "id": "ev_self",
+                "start": "2026-12-01T10:00:00+01:00",
+                "end": "2026-12-01T11:00:00+01:00",
+                "title": "10h00 à 11h00\nRex (Dupont)",
+                "description": "Tél : 0612345678",
+            },
+        ]
         h, codes = self._make_post_handler("/api/reserver", {
             "nom_animal": "Rex",
             "nom_maitre": "Dupont",
@@ -1085,7 +1095,7 @@ class TestCaninBotRegression(unittest.TestCase):
             "espece": "Chien",
             "race": "Caniche",
             "date_choisie": "2026-12-08",
-            "heure_choisie": "10:30",
+            "heure_choisie": "11:00",
             "doublon_decision": "replace",
             "existing_event_id": "ev_self",
             "existing_date": "2026-12-08",
@@ -1284,6 +1294,62 @@ class TestCaninBotRegression(unittest.TestCase):
             self.assertEqual(res["message"], "Fiche enregistrée + ajoutée à Google Contacts !")
         finally:
             ws.CLIENTS_DB[:] = orig_db
+
+    def test_full_hours_only_when_half_day_empty(self):
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]):
+            jours = ws.obtenir_tous_les_creneaux_disponibles("Urrugne", 60, "B", max_jours=2)
+        self.assertTrue(len(jours) >= 1)
+        # Prendre un jour complet futur (le 2e jour pour éviter le filtre heure courante du jour même)
+        j = jours[-1]
+        heures = [c["heure"] for c in j["creneaux"]]
+        self.assertEqual(heures, ["09:00", "10:00", "11:00", "12:00", "14:00", "15:00", "16:00", "17:00"])
+        self.assertNotIn("09:30", heures)
+        self.assertNotIn("14:30", heures)
+
+    def test_half_hours_open_only_on_half_day_with_30min_rdv(self):
+        tz = timezone(timedelta(hours=1))
+        now_p = datetime.now(tz)
+        # Trouver le prochain mardi (weekday == 1 -> Urrugne) dans le futur
+        d = (now_p + timedelta(days=2)).replace(hour=9, minute=0, second=0, microsecond=0)
+        while d.weekday() != 1:
+            d += timedelta(days=1)
+        target_date = d.strftime("%Y-%m-%d")
+        fake_live = [{
+            "id": "ev_cat_c",
+            "start": d.isoformat(),
+            "end": (d + timedelta(minutes=90)).isoformat(),
+            "title": "09h00 à 10h30\nGrosChien",
+            "description": "Catégorie C (90 min)",
+        }]
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live):
+            jours = ws.obtenir_tous_les_creneaux_disponibles("Urrugne", 60, "B", max_jours=10)
+        jour_cible = next((x for x in jours if x["date"] == target_date), None)
+        self.assertIsNotNone(jour_cible)
+        heures = [c["heure"] for c in jour_cible["creneaux"]]
+        # Matin ouvert en :30 (10:30, 11:30), après-midi encore vide en heures pleines uniquement
+        self.assertIn("10:30", heures)
+        self.assertIn("11:30", heures)
+        aprem_heures = [h for h in heures if h >= "14:00"]
+        self.assertEqual(aprem_heures, ["14:00", "15:00", "16:00", "17:00"])
+
+    def test_api_reserver_refuses_half_hour_on_empty_morning(self):
+        h, codes = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Rex",
+            "nom_maitre": "Dupont",
+            "telephone": "0612345678",
+            "secteur": "Urrugne",
+            "espece": "Chien",
+            "race": "Caniche",
+            "date_choisie": "2026-12-08",
+            "heure_choisie": "09:30",
+        })
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]), \
+             patch.object(ws, "charger_overrides_categories", return_value={}):
+            h.do_POST()
+        self.assertEqual(codes[0], 200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res["status"], "error")
+        self.assertIn("demi-heure", res["message"].lower())
 
 
 if __name__ == "__main__":
