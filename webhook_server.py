@@ -1604,6 +1604,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                 matches = list(reversed(clients_snapshot))[:50]
             else:
                 matches = []
+                is_phone_only = bool(q_digits) and re.fullmatch(r"[\d\s.\-+()]+", q_raw or "") is not None
                 for c in reversed(clients_snapshot):
                     hay = " ".join([
                         _n_pro(c.get("nom_animal", "")),
@@ -1612,8 +1613,9 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         _n_pro(c.get("secteur", "")),
                         _n_pro(c.get("id", "")),
                     ])
-                    tel_c = re.sub(r"\D", "", c.get("tel", "")) + "".join(c.get("tels_clean", []))
-                    if q_norm in hay or (len(q_digits) >= 3 and q_digits in tel_c):
+                    tels_list = [re.sub(r"\D", "", c.get("tel", ""))] + [re.sub(r"\D", "", t) for t in c.get("tels_clean", [])]
+                    tel_match = (len(q_digits) >= 3 or (is_phone_only and len(q_digits) >= 2)) and any(q_digits in t for t in tels_list if t)
+                    if q_norm in hay or tel_match:
                         matches.append(c)
             self._send_json(200, {
                 "status": "success",
@@ -1828,9 +1830,11 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     with CLIENTS_LOCK:
                         new_db = []
                         for ex in CLIENTS_DB:
-                            match_id = bool(cid and ex.get("id") == cid)
-                            match_name = bool(nom_a and nom_m and _n_del(ex.get("nom_animal", "")) == _n_del(nom_a) and _n_del(ex.get("nom_maitre", "")) == _n_del(nom_m))
-                            if match_id or match_name:
+                            if cid:
+                                is_match = (ex.get("id") == cid)
+                            else:
+                                is_match = bool(nom_a and nom_m and _n_del(ex.get("nom_animal", "")) == _n_del(nom_a) and _n_del(ex.get("nom_maitre", "")) == _n_del(nom_m))
+                            if is_match:
                                 removed_count += 1
                                 continue
                             new_db.append(ex)

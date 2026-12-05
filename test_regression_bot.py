@@ -1180,6 +1180,77 @@ class TestCaninBotRegression(unittest.TestCase):
         finally:
             ws.CLIENTS_DB[:] = orig_db
 
+    def test_pro_client_delete_by_id_never_deletes_homonym(self):
+        orig_db = list(ws.CLIENTS_DB)
+        c1 = {"id": "CANIN-HOM-1", "nom_animal": "Bella", "nom_maitre": "Dupont", "tel": "0600000001"}
+        c2 = {"id": "CANIN-HOM-2", "nom_animal": "Bella", "nom_maitre": "Dupont", "tel": "0600000002"}
+        ws.CLIENTS_DB.extend([c1, c2])
+        try:
+            mock_r = MagicMock(status_code=200)
+            mock_r.json.return_value = {"status": "success", "deleted": True}
+            h, codes = self._make_post_handler("/api/pro/client/delete", {
+                "id": "CANIN-HOM-1",
+                "nom_animal": "Bella",
+                "nom_maitre": "Dupont",
+            }, pin=ws.PRO_PIN)
+            with patch.object(ws, "_atomic_write_json"), \
+                 patch.object(ws.requests, "post", return_value=mock_r):
+                h.do_POST()
+            self.assertEqual(codes[0], 200)
+            self.assertFalse(any(c.get("id") == "CANIN-HOM-1" for c in ws.CLIENTS_DB))
+            self.assertTrue(any(c.get("id") == "CANIN-HOM-2" for c in ws.CLIENTS_DB))
+        finally:
+            ws.CLIENTS_DB[:] = orig_db
+
+    def test_clients_db_cats_cat_a_and_auger_regis(self):
+        import os
+        db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clients_db.json")
+        with open(db_path, "r", encoding="utf-8") as f:
+            raw_txt = f.read()
+        raw_db = json.loads(raw_txt)
+
+        non_a_cats = [c["id"] for c in raw_db if c.get("espece") == "Chat" and (c.get("cat") != "A" or c.get("duree") != "0h30")]
+        self.assertEqual(non_a_cats, [])
+
+        auger = [c for c in raw_db if c.get("id") == "CANIN-0556"]
+        self.assertEqual(len(auger), 1)
+        self.assertEqual(auger[0]["nom_maitre"], "Jean-Christophe Auger")
+        self.assertEqual(auger[0]["nom_animal"], "Régis")
+        self.assertEqual(auger[0]["cat"], "A")
+        self.assertEqual(auger[0]["duree"], "0h30")
+        self.assertEqual(auger[0]["tel"], "06 74 57 58 00")
+        self.assertEqual(auger[0]["tels_clean"], ["0674575800"])
+
+        self.assertFalse(any(c.get("id") == "CANIN-0557" for c in raw_db))
+        self.assertNotIn("0669740093", raw_txt.replace(" ", ""))
+        self.assertNotIn("0630933204", raw_txt.replace(" ", ""))
+
+    def test_pro_clients_phone_search_no_cross_number_false_positive(self):
+        orig_db = list(ws.CLIENTS_DB)
+        ws.CLIENTS_DB[:] = [{
+            "id": "CANIN-TEL-1",
+            "nom_animal": "TestTel",
+            "nom_maitre": "OwnerTel",
+            "race": "Caniche",
+            "secteur": "Urrugne",
+            "tel": "06 11 22 33 44",
+            "tels_clean": ["0611223344", "0755667788"],
+        }]
+        try:
+            # "440755" est à cheval entre 0611223344 et 0755667788 -> ne doit PAS matcher
+            h_bad, codes_bad = self._make_get_handler("/api/pro/clients?q=440755", pin=ws.PRO_PIN)
+            h_bad.do_GET()
+            self.assertEqual(codes_bad[0], 200)
+            self.assertEqual(json.loads(h_bad.wfile.getvalue().decode("utf-8"))["count"], 0)
+
+            # "07 55" (chiffres seuls >= 2) -> doit matcher
+            h_ok, codes_ok = self._make_get_handler("/api/pro/clients?q=07%2055", pin=ws.PRO_PIN)
+            h_ok.do_GET()
+            self.assertEqual(codes_ok[0], 200)
+            self.assertEqual(json.loads(h_ok.wfile.getvalue().decode("utf-8"))["count"], 1)
+        finally:
+            ws.CLIENTS_DB[:] = orig_db
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1291,8 +1291,10 @@
         const matches = [];
         AGENDA_EVENTS.forEach((ev, idx) => {
           const hay = normAgendaSearch([ev.title, ev.description, ev.telephone, ev.date_fr, ev.date, ev.secteur].join(' '));
-          const telDigits = String(ev.telephone || '').replace(/\D/g, '') + ' ' + String(ev.description || '').replace(/\D/g, '');
-          if (hay.includes(qNorm) || (qDigits.length >= 3 && telDigits.includes(qDigits))) {
+          const telDigits = [ev.telephone, ev.title, ev.description]
+            .map(x => String(x || '').replace(/\D/g, ''))
+            .filter(Boolean);
+          if (hay.includes(qNorm) || (qDigits.length >= 2 && telDigits.some(t => t.includes(qDigits)))) {
             matches.push({ ev, idx });
           }
         });
