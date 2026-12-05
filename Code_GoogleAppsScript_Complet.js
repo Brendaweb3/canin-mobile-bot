@@ -1,11 +1,12 @@
 // =========================================================================
 // GOOGLE APPS SCRIPT POUR LA CANIN MOBILE (SANDRINE HIRIART)
 // Agenda ID : 7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com
-// Version 13 : Multi-agendas temps réel + Sheets storage + LockService + Europe/Paris
+// Version 14 : Multi-agendas + Sheets storage + LockService + Historique_Reservations + Email Sandrine
 // =========================================================================
 
 var CALENDAR_ID = "7617be8edad0ef0e86a8b6c2f0b50ab7cc9d0c60e3cf40a512f40542ed3d849c@group.calendar.google.com";
 var SHEET_NAME = "CaninMobile_Categories_Animaux";
+var SANDRINE_EMAIL = "sandyhiriart@gmail.com";
 
 function normalizeText(txt) {
   if (!txt) return "";
@@ -38,6 +39,70 @@ function getOrCreateClientsSheet(ss) {
     sh.appendRow(["ID", "Maitre", "Animal", "Espece", "Race", "Categorie", "Duree", "Secteur", "Telephone", "Date_Ajout"]);
   }
   return sh;
+}
+
+function getOrCreateHistoriqueSheet(ss) {
+  var sh = ss.getSheetByName("Historique_Reservations");
+  if (!sh) {
+    sh = ss.insertSheet("Historique_Reservations");
+    sh.appendRow(["Date_Action", "Type_Action", "Source", "Date_RDV", "Heure_Debut", "Duree", "Animal", "Maitre", "Telephone", "Secteur", "Statut", "EventId"]);
+  }
+  return sh;
+}
+
+function logHistoriqueReservation(info) {
+  try {
+    var ss = getOrCreateOverridesSheet();
+    var sh = getOrCreateHistoriqueSheet(ss);
+    var nowStr = Utilities.formatDate(new Date(), "Europe/Paris", "dd/MM/yyyy HH:mm");
+    sh.appendRow([
+      nowStr,
+      info.type_action || "",
+      info.source || "pro",
+      info.date_rdv || "",
+      info.heure_debut || "",
+      info.duree || "",
+      info.animal || "",
+      info.maitre || "",
+      info.telephone || "",
+      info.secteur || "",
+      info.statut || "success",
+      info.event_id || ""
+    ]);
+  } catch (eHist) {}
+}
+
+function notifierSandrineEmail(info) {
+  try {
+    if ((info.source || "") !== "web") return;
+    var act = info.type_action || "create";
+    var actLabel = act === "delete" ? "Annulation en ligne" : (act === "move" ? "Déplacement en ligne" : "Nouvelle réservation en ligne");
+    var emoji = act === "delete" ? "❌" : (act === "move" ? "🔄" : "✅");
+    var subject = emoji + " La Canin Mobile — " + actLabel + " : " + (info.animal || "Client");
+    var body = [
+      "Bonjour Sandrine,",
+      "",
+      "Une action vient d'être effectuée sur le site de réservation en ligne :",
+      "",
+      "• Action : " + actLabel,
+      "• Date du RDV : " + (info.date_rdv || "Non précisée") + (info.heure_debut ? " à " + info.heure_debut : ""),
+      "• Durée : " + (info.duree || "Non précisée"),
+      "• Animal : " + (info.animal || "Non précisé"),
+      "• Maître : " + (info.maitre || "Non précisé"),
+      "• Téléphone : " + (info.telephone || "Non précisé"),
+      "• Secteur : " + (info.secteur || "Non précisé"),
+      "",
+      "L'agenda Google CANINS MOBILE a été mis à jour automatiquement.",
+      "— La Canin Mobile"
+    ].join("\n");
+    MailApp.sendEmail({ to: SANDRINE_EMAIL, subject: subject, body: body });
+  } catch (eMail) {}
+}
+
+function extractPhoneFromText(txt) {
+  if (!txt) return "";
+  var m = txt.toString().match(/(?:(?:\+33|0033)[\s.]?|0)[1-9](?:[\s.]?\d{2}){4}/);
+  return m ? m[0].replace(/\s+/g, "") : "";
 }
 
 function loadCategoryOverrides() {
@@ -379,6 +444,36 @@ function doGet(e) {
       });
     }
 
+    if (e && e.parameter && e.parameter.action === "get_historique_rdv") {
+      var limitParam = parseInt((e.parameter.limit || "80"), 10);
+      if (isNaN(limitParam) || limitParam < 1) limitParam = 80;
+      if (limitParam > 200) limitParam = 200;
+      var histList = [];
+      try {
+        var ssHist = getOrCreateOverridesSheet();
+        var shHist = getOrCreateHistoriqueSheet(ssHist);
+        var rowsHist = shHist.getDataRange().getValues();
+        for (var hIdx = rowsHist.length - 1; hIdx >= 1 && histList.length < limitParam; hIdx--) {
+          var hr = rowsHist[hIdx];
+          histList.push({
+            date_action: (hr[0] || "").toString(),
+            type_action: (hr[1] || "").toString(),
+            source: (hr[2] || "").toString(),
+            date_rdv: (hr[3] || "").toString(),
+            heure_debut: (hr[4] || "").toString(),
+            duree: (hr[5] || "").toString(),
+            animal: (hr[6] || "").toString(),
+            maitre: (hr[7] || "").toString(),
+            telephone: (hr[8] || "").toString(),
+            secteur: (hr[9] || "").toString(),
+            statut: (hr[10] || "").toString(),
+            event_id: (hr[11] || "").toString()
+          });
+        }
+      } catch (eHistGet) {}
+      return jsonOut({ status: "success", historique: histList });
+    }
+
     var workCals = getActiveWorkCalendars();
     if (workCals.length === 0) return jsonOut({ status: "error", message: "Agenda introuvable" });
 
@@ -469,8 +564,28 @@ function doPost(e) {
       }
       var deletedTitle = evDel.getTitle();
       var deletedDesc = evDel.getDescription() || "";
-      var deletedStart = evDel.getStartTime().toISOString();
+      var deletedStartDt = evDel.getStartTime();
+      var deletedEndDt = evDel.getEndTime();
+      var deletedStart = deletedStartDt.toISOString();
+      var deletedId = evDel.getId();
       evDel.deleteEvent();
+
+      var delMeta = {
+        type_action: "delete",
+        source: data.source || "pro",
+        date_rdv: Utilities.formatDate(deletedStartDt, "Europe/Paris", "yyyy-MM-dd"),
+        heure_debut: Utilities.formatDate(deletedStartDt, "Europe/Paris", "HH:mm"),
+        duree: Math.max(15, Math.round((deletedEndDt.getTime() - deletedStartDt.getTime()) / 60000)) + " min",
+        animal: data.nom_animal || deletedTitle.split("\n").pop(),
+        maitre: data.nom_maitre || "",
+        telephone: data.telephone || extractPhoneFromText(deletedDesc + " " + deletedTitle),
+        secteur: data.secteur || "",
+        statut: "success",
+        event_id: deletedId
+      };
+      logHistoriqueReservation(delMeta);
+      if (delMeta.source === "web") notifierSandrineEmail(delMeta);
+
       return jsonOut({
         status: "success",
         deleted_count: 1,
@@ -489,8 +604,24 @@ function doPost(e) {
       }
       var newStart = new Date(data.new_start);
       var newEnd = new Date(data.new_end);
+      var moveDurMin = Math.max(15, Math.round((newEnd.getTime() - newStart.getTime()) / 60000));
       var moveConflict = findConflictAcrossCalendars(workCals, newStart, newEnd, evMove.getId());
       if (moveConflict) {
+        if ((data.source || "") === "web") {
+          logHistoriqueReservation({
+            type_action: "move",
+            source: "web",
+            date_rdv: Utilities.formatDate(newStart, "Europe/Paris", "yyyy-MM-dd"),
+            heure_debut: Utilities.formatDate(newStart, "Europe/Paris", "HH:mm"),
+            duree: moveDurMin + " min",
+            animal: data.nom_animal || evMove.getTitle().split("\n").pop(),
+            maitre: data.nom_maitre || "",
+            telephone: data.telephone || extractPhoneFromText(evMove.getDescription() || ""),
+            secteur: data.secteur || "",
+            statut: "conflict",
+            event_id: evMove.getId()
+          });
+        }
         return jsonOut({ status: "conflict", message: "Créneau déjà occupé dans " + moveConflict.calendarName + " par : " + moveConflict.title });
       }
       evMove.setTime(newStart, newEnd);
@@ -508,6 +639,22 @@ function doPost(e) {
         var labelPart = lines.length > 1 ? lines.slice(1).join("\n") : evMove.getTitle();
         evMove.setTitle(shStr + " à " + ehStr + "\n" + labelPart);
       }
+      var moveMeta = {
+        type_action: "move",
+        source: data.source || "pro",
+        date_rdv: Utilities.formatDate(newStart, "Europe/Paris", "yyyy-MM-dd"),
+        heure_debut: Utilities.formatDate(newStart, "Europe/Paris", "HH:mm"),
+        duree: moveDurMin + " min",
+        animal: data.nom_animal || evMove.getTitle().split("\n").pop(),
+        maitre: data.nom_maitre || "",
+        telephone: data.telephone || extractPhoneFromText(evMove.getDescription() || ""),
+        secteur: data.secteur || "",
+        statut: "success",
+        event_id: evMove.getId()
+      };
+      logHistoriqueReservation(moveMeta);
+      if (moveMeta.source === "web") notifierSandrineEmail(moveMeta);
+
       return jsonOut({
         status: "success",
         eventId: evMove.getId(),
@@ -520,9 +667,28 @@ function doPost(e) {
     // 3. ACTION D'INSERTION D'UN RENDEZ-VOUS
     var start = new Date(data.start);
     var end = new Date(data.end);
+    var createDurMin = Math.max(15, Math.round((end.getTime() - start.getTime()) / 60000));
+    var createSource = data.source || "web";
+    var createAnimal = (data.nom_animal || (data.title || "").split("\n").pop() || "").toString();
+    var createTel = data.telephone || extractPhoneFromText(data.description || "");
 
     var conflict = findConflictAcrossCalendars(workCals, start, end, "");
     if (conflict) {
+      if (createSource === "web") {
+        logHistoriqueReservation({
+          type_action: "create",
+          source: "web",
+          date_rdv: Utilities.formatDate(start, "Europe/Paris", "yyyy-MM-dd"),
+          heure_debut: Utilities.formatDate(start, "Europe/Paris", "HH:mm"),
+          duree: createDurMin + " min",
+          animal: createAnimal,
+          maitre: data.nom_maitre || "",
+          telephone: createTel,
+          secteur: data.secteur || "",
+          statut: "conflict",
+          event_id: ""
+        });
+      }
       return jsonOut({ status: "conflict", message: "Créneau déjà occupé dans " + conflict.calendarName + " par : " + conflict.title });
     }
 
@@ -533,9 +699,25 @@ function doPost(e) {
 
     // RDV pris par Telegram / Sandrine : garde la couleur par défaut de l'agenda (rose soutenu).
     // RDV pris en ligne sur le site web : Sauge / vert avocat doux ("2").
-    if (data.source !== "telegram") {
+    if (createSource !== "telegram" && createSource !== "pro") {
       event.setColor("2");
     }
+
+    var createMeta = {
+      type_action: "create",
+      source: createSource,
+      date_rdv: Utilities.formatDate(start, "Europe/Paris", "yyyy-MM-dd"),
+      heure_debut: Utilities.formatDate(start, "Europe/Paris", "HH:mm"),
+      duree: createDurMin + " min",
+      animal: createAnimal,
+      maitre: data.nom_maitre || "",
+      telephone: createTel,
+      secteur: data.secteur || "",
+      statut: "success",
+      event_id: event.getId()
+    };
+    logHistoriqueReservation(createMeta);
+    if (createSource === "web") notifierSandrineEmail(createMeta);
 
     return jsonOut({ status: "success", eventId: event.getId() });
 

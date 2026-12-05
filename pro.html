@@ -325,7 +325,7 @@
       background: #fff;
       border-top: 1px solid var(--border);
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       height: 68px;
       box-shadow: 0 -2px 10px rgba(0,0,0,0.05);
     }
@@ -336,7 +336,9 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      font-size: 12px;
+      font-size: 11px;
+      padding: 0 2px;
+      white-space: nowrap;
       font-weight: 700;
       color: var(--muted);
       cursor: pointer;
@@ -447,6 +449,10 @@
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
           <strong style="font-size:15px;">Agenda en direct (1 an)</strong>
         </div>
+        <div class="search-row" style="margin-bottom:8px;">
+          <input type="search" id="agenda-search" class="input" placeholder="Rechercher un RDV : nom du client, chien, tél..." oninput="renderAgenda()">
+          <button type="button" id="agenda-search-clear" class="btn btn-outline btn-sm" style="display:none;" onclick="effacerRechercheAgenda()">Effacer</button>
+        </div>
         <div class="agenda-toolbar">
           <div class="view-tabs">
             <button type="button" id="view-btn-day" class="view-tab-btn" onclick="setAgendaView('day')">Jour</button>
@@ -520,12 +526,22 @@
           <div id="rdv-feedback" class="alert-box"></div>
         </div>
       </section>
+
+      <!-- ONGLET 4 : HISTORIQUE EN LIGNE -->
+      <section id="tab-historique" class="tab-pane">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <strong style="font-size:15px;">🔔 Réservations & actions en ligne</strong>
+          <button type="button" class="btn btn-outline btn-sm" onclick="chargerHistorique()">🔄 Actualiser</button>
+        </div>
+        <div id="historique-list"></div>
+      </section>
     </div>
 
     <nav class="bottom-nav">
       <button class="nav-btn active" id="nav-clients" onclick="switchTab('clients')"><span class="ico">🔍</span>Fiches</button>
       <button class="nav-btn" id="nav-agenda" onclick="switchTab('agenda')"><span class="ico">📅</span>Agenda</button>
       <button class="nav-btn" id="nav-rdv" onclick="switchTab('rdv')"><span class="ico">➕</span>Nouveau RDV</button>
+      <button class="nav-btn" id="nav-historique" onclick="switchTab('historique')"><span class="ico">🔔</span>En ligne</button>
     </nav>
   </div>
 
@@ -722,6 +738,7 @@
       document.getElementById('tab-' + name).classList.add('active');
       document.getElementById('nav-' + name).classList.add('active');
       if (name === 'agenda') chargerAgenda();
+      if (name === 'historique') chargerHistorique();
     }
 
     function debouncedSearch() {
@@ -1041,11 +1058,50 @@
       </div>`;
     }
 
+    function normAgendaSearch(s) {
+      return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function effacerRechercheAgenda() {
+      const inp = document.getElementById('agenda-search');
+      if (inp) inp.value = '';
+      renderAgenda();
+    }
+
     function renderAgenda() {
       const list = document.getElementById('agenda-list');
       const jumpInput = document.getElementById('agenda-date-jump');
       const periodEl = document.getElementById('agenda-period-title');
+      const searchInput = document.getElementById('agenda-search');
+      const clearBtn = document.getElementById('agenda-search-clear');
       if (jumpInput) jumpInput.value = agendaCursorDate;
+
+      const qRaw = (searchInput ? searchInput.value : '').trim();
+      if (clearBtn) clearBtn.style.display = qRaw.length > 0 ? 'inline-flex' : 'none';
+
+      if (qRaw.length >= 2) {
+        const qNorm = normAgendaSearch(qRaw);
+        const qDigits = qRaw.replace(/\D/g, '');
+        const matches = [];
+        AGENDA_EVENTS.forEach((ev, idx) => {
+          const hay = normAgendaSearch([ev.title, ev.description, ev.telephone, ev.date_fr, ev.date, ev.secteur].join(' '));
+          const telDigits = String(ev.telephone || '').replace(/\D/g, '') + ' ' + String(ev.description || '').replace(/\D/g, '');
+          if (hay.includes(qNorm) || (qDigits.length >= 3 && telDigits.includes(qDigits))) {
+            matches.push({ ev, idx });
+          }
+        });
+        matches.sort((a, b) => (a.ev.date + a.ev.heure_debut).localeCompare(b.ev.date + b.ev.heure_debut));
+        if (periodEl) periodEl.textContent = `Recherche : "${qRaw}"`;
+        const banner = `<div class="card" style="display:flex; justify-content:space-between; align-items:center; background:var(--brand-soft); border-color:var(--brand);">
+          <strong style="font-size:13px; color:var(--brand);">${matches.length} résultat(s) trouvé(s) sur l'agenda</strong>
+          <button type="button" class="btn btn-outline btn-sm" onclick="effacerRechercheAgenda()">Effacer</button>
+        </div>`;
+        const body = matches.length
+          ? matches.map(({ ev, idx }) => `<div class="day-header"><span>📅 ${esc(ev.date_fr || ev.date)}</span><span class="day-pill">${esc(ev.secteur || '')}</span></div>` + renderAgendaCard(ev, idx)).join('')
+          : '<div class="card" style="text-align:center; color:var(--muted);">Aucun rendez-vous correspondant trouvé sur les 365 prochains jours.</div>';
+        list.innerHTML = banner + body;
+        return;
+      }
 
       const byDay = {};
       AGENDA_EVENTS.forEach((ev, idx) => { (byDay[ev.date] = byDay[ev.date] || []).push({ ev, idx }); });
@@ -1187,6 +1243,57 @@
         renderAgenda();
       } catch (e) {
         list.innerHTML = '<div class="card" style="color:#b91c1c;">Erreur de connexion à Google Agenda.</div>';
+      }
+    }
+
+    async function chargerHistorique() {
+      const list = document.getElementById('historique-list');
+      list.innerHTML = '<div class="card" style="text-align:center; color:var(--muted);">Chargement de l\'historique en direct...</div>';
+      try {
+        const data = await apiFetch('/api/pro/historique');
+        if (data.status !== 'success') {
+          list.innerHTML = `<div class="card" style="color:#b91c1c;">❌ ${esc(data.message || 'Historique inaccessible')}</div>`;
+          return;
+        }
+        const rows = data.historique || [];
+        if (rows.length === 0) {
+          list.innerHTML = '<div class="card" style="text-align:center; color:var(--muted);">Aucune action enregistrée pour le moment.</div>';
+          return;
+        }
+        list.innerHTML = rows.map(r => {
+          const isWeb = String(r.source || '').toLowerCase() === 'web';
+          const act = String(r.type_action || '').toLowerCase();
+          const actLabel = act === 'delete' ? '❌ Annulé' : (act === 'move' ? '🔄 Déplacé' : '✅ Réservé');
+          const actClass = act === 'delete' ? 'cat-D' : (act === 'move' ? 'cat-C' : 'cat-B');
+          const srcBadge = isWeb
+            ? '<span class="badge cat-A">🌐 Client en ligne</span>'
+            : `<span class="badge" style="background:#f1f5f9; color:#475569;">${esc(r.source || 'pro')}</span>`;
+          const statusWarn = r.statut && r.statut !== 'success'
+            ? `<span class="badge cat-D">${esc(r.statut)}</span>`
+            : '';
+          const telClean = String(r.telephone || '').replace(/\s+/g, '');
+          const telHtml = telClean
+            ? `<a class="btn btn-outline btn-sm" href="tel:${esc(telClean)}">📞 ${esc(r.telephone)}</a>`
+            : '';
+          return `<div class="card" style="${isWeb ? 'border-left:4px solid var(--sage);' : ''}">
+            <div class="card-top">
+              <div>
+                <div class="animal-name">${esc(r.animal || 'Client')}</div>
+                <div class="owner-name">${esc(r.maitre || 'Non précisé')}</div>
+                <div class="meta">📅 RDV : <strong>${esc(r.date_rdv || '?')}</strong> à <strong>${esc(r.heure_debut || '?')}</strong>${r.duree ? ` (${esc(r.duree)})` : ''}</div>
+                <div class="meta">📍 ${esc(r.secteur || 'Secteur non précisé')} · 🕒 Action : ${esc(r.date_action || '')}</div>
+              </div>
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
+                <span class="badge ${actClass}">${actLabel}</span>
+                ${srcBadge}
+                ${statusWarn}
+              </div>
+            </div>
+            ${telHtml ? `<div class="card-actions">${telHtml}</div>` : ''}
+          </div>`;
+        }).join('');
+      } catch (e) {
+        list.innerHTML = '<div class="card" style="color:#b91c1c;">Erreur de connexion à l\'historique.</div>';
       }
     }
 

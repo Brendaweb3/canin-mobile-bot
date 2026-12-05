@@ -1028,6 +1028,109 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertIn("openDayFromYear", pro_html)
         self.assertNotIn("90 jours", pro_html)
 
+    def test_pro_historique_requires_pin_and_returns_data(self):
+        h_no, codes_no = self._make_get_handler("/api/pro/historique")
+        h_no.do_GET()
+        self.assertEqual(codes_no[0], 401)
+
+        mock_r = MagicMock(status_code=200)
+        mock_r.json.return_value = {
+            "status": "success",
+            "historique": [{"type_action": "create", "source": "web", "animal": "Rex", "date_rdv": "2026-12-08"}]
+        }
+        h_ok, codes_ok = self._make_get_handler("/api/pro/historique", pin=ws.PRO_PIN)
+        with patch.object(ws.requests, "get", return_value=mock_r):
+            h_ok.do_GET()
+        self.assertEqual(codes_ok[0], 200)
+        res = json.loads(h_ok.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["historique"][0]["source"], "web")
+
+    def test_api_reserver_and_annuler_pass_source_web(self):
+        # 1. Création via /api/reserver -> source="web"
+        h_cre, codes_cre = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Pixel",
+            "nom_maitre": "Martin",
+            "telephone": "0611223344",
+            "secteur": "Urrugne",
+            "espece": "Chien",
+            "race": "Caniche",
+            "date_choisie": "2026-12-08",
+            "heure_choisie": "10:00",
+        })
+        mock_post_ok = MagicMock(status_code=200)
+        mock_post_ok.json.return_value = {"status": "success", "eventId": "ev_new_web"}
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=[]), \
+             patch.object(ws, "charger_overrides_categories", return_value={}), \
+             patch.object(ws.requests, "post", return_value=mock_post_ok) as mock_post, \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "envoyer_sms_macrodroid", return_value=True):
+            h_cre.do_POST()
+        self.assertEqual(codes_cre[0], 200)
+        self.assertEqual(mock_post.call_args.kwargs["json"]["source"], "web")
+
+        # 2. Déplacement via /api/reserver (doublon_decision="replace") -> source="web"
+        fake_live = [{
+            "id": "ev_self",
+            "start": "2026-12-08T10:00:00+01:00",
+            "end": "2026-12-08T11:00:00+01:00",
+            "title": "10h00 à 11h00\nPixel (Martin)",
+            "description": "0611223344",
+        }]
+        h_rep, codes_rep = self._make_post_handler("/api/reserver", {
+            "nom_animal": "Pixel",
+            "nom_maitre": "Martin",
+            "telephone": "0611223344",
+            "secteur": "Urrugne",
+            "espece": "Chien",
+            "race": "Caniche",
+            "date_choisie": "2026-12-08",
+            "heure_choisie": "10:30",
+            "doublon_decision": "replace",
+            "existing_event_id": "ev_self",
+            "existing_date": "2026-12-08",
+        })
+        with patch.object(ws, "obtenir_evenements_google_calendar_direct", return_value=fake_live), \
+             patch.object(ws, "charger_overrides_categories", return_value={}), \
+             patch.object(ws.requests, "post", return_value=mock_post_ok) as mock_post2, \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "envoyer_sms_macrodroid", return_value=True):
+            h_rep.do_POST()
+        self.assertEqual(codes_rep[0], 200)
+        self.assertEqual(mock_post2.call_args.kwargs["json"]["source"], "web")
+
+        # 3. Annulation via /api/annuler -> source="web"
+        h_ann, codes_ann = self._make_post_handler("/api/annuler", {
+            "telephone": "0611223344",
+            "nom_animal": "Pixel",
+        })
+        mock_del_ok = MagicMock(status_code=200)
+        mock_del_ok.json.return_value = {"status": "success", "title": "Pixel", "start": "2026-12-08T10:30:00+01:00", "description": "0611223344"}
+        with patch.object(ws.requests, "post", return_value=mock_del_ok) as mock_post3, \
+             patch.object(ws, "send_telegram_message"), \
+             patch.object(ws, "save_all_appointments"), \
+             patch.object(ws, "envoyer_sms_macrodroid", return_value=True):
+            h_ann.do_POST()
+        self.assertEqual(codes_ann[0], 200)
+        self.assertEqual(mock_post3.call_args.kwargs["json"]["source"], "web")
+
+    def test_static_historique_and_agenda_search_in_pro_and_gas(self):
+        import os
+        base = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(base, "pro.html"), "r", encoding="utf-8") as f:
+            pro_html = f.read()
+        with open(os.path.join(base, "Code_GoogleAppsScript_Complet.js"), "r", encoding="utf-8") as f:
+            gas_js = f.read()
+
+        self.assertIn('id="agenda-search"', pro_html)
+        self.assertIn('id="tab-historique"', pro_html)
+        self.assertIn("chargerHistorique", pro_html)
+        self.assertRegex(pro_html, r"nav\.bottom-nav\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*1fr\)")
+        self.assertIn("SANDRINE_EMAIL", gas_js)
+        self.assertIn("sandyhiriart@gmail.com", gas_js)
+        self.assertIn("Historique_Reservations", gas_js)
+        self.assertIn("get_historique_rdv", gas_js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

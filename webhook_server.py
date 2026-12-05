@@ -1013,7 +1013,11 @@ def inscrire_dans_google_calendar(p: dict) -> dict:
             "end": end_iso,
             "description": desc,
             "location": "",
-            "source": p.get("source", "web")
+            "source": p.get("source", "web"),
+            "nom_animal": nom,
+            "nom_maitre": maitre,
+            "telephone": tel_p,
+            "secteur": p.get("secteur", ""),
         }
         
         resp = requests.post(APPS_SCRIPT_URL, json=payload, timeout=20)
@@ -1665,6 +1669,17 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"status": "success", "events": events_out})
             return
 
+        if path_only == "/api/pro/historique":
+            if not self._check_pro_pin():
+                return
+            limit_val = (qs.get("limit", ["80"])[0] or "80").strip()
+            data = _get_apps_script({"action": "get_historique_rdv", "limit": limit_val}, timeout=15)
+            if data.get("status") != "success":
+                self._send_json(503, {"status": "error", "message": data.get("message", "Historique Google Sheets temporairement inaccessible.")})
+                return
+            self._send_json(200, {"status": "success", "historique": data.get("historique", [])})
+            return
+
         # Affichage de la page web mobile de réservation en ligne
         if path_only in ["/", "/reserver", "/reservation"]:
             if os.path.exists(RESERVER_HTML_PATH):
@@ -1822,7 +1837,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         "categorie": cat,
                         "duree_minutes": dur,
                         "secteur": sec,
-                        "source": "telegram",
+                        "source": "pro",
                     })
                     if not res_gcal.get("ok"):
                         self._send_json(200, {
@@ -1888,6 +1903,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
 
                     r_mv = _post_apps_script({
                         "action": "move",
+                        "source": "pro",
                         "eventId": payload.get("eventId", ""),
                         "nom_animal": nom_a,
                         "nom_maitre": payload.get("nom_maitre", ""),
@@ -1927,6 +1943,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
 
                     r_del = _post_apps_script({
                         "action": "delete",
+                        "source": "pro",
                         "eventId": payload.get("eventId", ""),
                         "nom_animal": nom_a,
                         "nom_maitre": payload.get("nom_maitre", ""),
@@ -2166,9 +2183,12 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         tz_p = _get_paris_tz()
                         move_payload = {
                             "action": "move",
+                            "source": "web",
                             "eventId": payload.get("existing_event_id", ""),
                             "nom_animal": nom_a,
+                            "nom_maitre": nom_m,
                             "telephone": tel,
+                            "secteur": sec,
                             "old_date": payload.get("existing_date", ""),
                             "new_start": start_dt_new.replace(tzinfo=tz_p).isoformat(),
                             "new_end": end_dt_new.replace(tzinfo=tz_p).isoformat(),
@@ -2224,7 +2244,8 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                         "categorie": cat,
                         "race": race,
                         "espece": esp,
-                        "location": lieu_exact
+                        "location": lieu_exact,
+                        "source": "web"
                     }
 
                     # Inscription en direct dans Google Calendar
@@ -2297,6 +2318,7 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                     # 1. Suppression RÉELLE et directe dans Google Calendar via Apps Script
                     del_payload = {
                         "action": "delete",
+                        "source": "web",
                         "nom_animal": nom_a,
                         "telephone": tel
                     }
@@ -2462,6 +2484,7 @@ def process_callback_query(cq: dict):
 
             payload = {
                 "action": "delete",
+                "source": "telegram",
                 "nom_animal": nom_a,
                 "nom_maitre": nom_m,
                 "telephone": tel_db,
@@ -2505,6 +2528,7 @@ def process_callback_query(cq: dict):
             tz_p = _get_paris_tz()
             payload = {
                 "action": "move",
+                "source": "telegram",
                 "nom_animal": nom_a,
                 "nom_maitre": nom_m,
                 "telephone": tel_db,
