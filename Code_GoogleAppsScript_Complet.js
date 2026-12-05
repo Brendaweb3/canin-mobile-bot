@@ -294,7 +294,52 @@ function saveCustomClient(c) {
     if (!fiche.id) fiche.id = "CANIN-TG-" + Date.now();
   }
 
-  return { status: "success", message: "Fiche enregistrée : " + fiche.nom_animal + " (" + fiche.nom_maitre + " - " + fiche.race + ", Cat. " + fiche.cat + ")", client: fiche, sheet_url: sheetUrl };
+  return { status: "success", message: "Fiche enregistrée : " + fiche.nom_animal + " (" + fiche.nom_maitre + " - " + fiche.race + ", Cat. " + fiche.cat + ")", client: fiche, sheet_url: sheetUrl, contacts_sync: syncClientToGoogleContacts(fiche) };
+}
+
+function syncClientToGoogleContacts(fiche) {
+  try {
+    if (typeof People === "undefined" || !People.People) {
+      return { ok: false, reason: "People API non activée" };
+    }
+    var telDigits = (fiche.tel || "").replace(/\D/g, "");
+    if (telDigits.length < 8) {
+      return { ok: false, reason: "Pas de téléphone" };
+    }
+    var maitreClean = (fiche.nom_maitre || "").trim();
+    var animalClean = (fiche.nom_animal || "").trim();
+    var maitreLow = normalizeText(maitreClean);
+    var hasMaitre = maitreClean && maitreLow !== "inconnu" && maitreLow !== "non precise" && maitreLow !== "client";
+    var displayName = hasMaitre ? (maitreClean + " (" + animalClean + ")") : animalClean;
+
+    var last8 = telDigits.slice(-8);
+    try {
+      var searchRes = People.People.searchContacts({ query: telDigits, readMask: "names,phoneNumbers" });
+      var results = (searchRes && searchRes.results) ? searchRes.results : [];
+      for (var i = 0; i < results.length; i++) {
+        var person = results[i].person || {};
+        var phones = person.phoneNumbers || [];
+        for (var j = 0; j < phones.length; j++) {
+          var pDigits = (phones[j].value || "").replace(/\D/g, "");
+          if (pDigits.length >= 8 && pDigits.slice(-8) === last8) {
+            return { ok: true, action: "already_exists" };
+          }
+        }
+      }
+    } catch (eSearch) {}
+
+    People.People.createContact({
+      names: [{ givenName: displayName }],
+      phoneNumbers: [{ value: fiche.tel, type: "mobile" }],
+      biographies: [{
+        value: "Client La Canin Mobile — " + animalClean + " (" + (fiche.race || "Non précisée") + ", Cat. " + (fiche.cat || "B") + ", " + (fiche.secteur || "Urrugne") + ")",
+        contentType: "TEXT_PLAIN"
+      }]
+    });
+    return { ok: true, action: "created" };
+  } catch (eContact) {
+    return { ok: false, reason: eContact.toString() };
+  }
 }
 
 function saveCategoryOverride(nomAnimal, categorie, race, maitre) {

@@ -1800,10 +1800,16 @@ class WebhookHTTPHandler(BaseHTTPRequestHandler):
                                 "nom_maitre": nom_m,
                             }
 
+                    contacts_sync = r_save.get("contacts_sync") if isinstance(r_save.get("contacts_sync"), dict) else {}
+                    msg_out = r_save.get("message", "Fiche enregistrée !")
+                    if contacts_sync.get("action") == "created":
+                        msg_out = "Fiche enregistrée + ajoutée à Google Contacts !"
+
                     self._send_json(200, {
                         "status": "success",
                         "client": saved_client,
-                        "message": r_save.get("message", "Fiche enregistrée !")
+                        "contacts_sync": contacts_sync,
+                        "message": msg_out
                     })
                 except Exception as e_pro:
                     log(f"[PRO CLIENT SAVE ERROR] : {e_pro}")

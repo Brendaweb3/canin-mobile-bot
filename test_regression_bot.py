@@ -1130,6 +1130,8 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertIn("get_historique_rdv", gas_js)
         self.assertIn("delete_client", gas_js)
         self.assertIn("function deleteCustomClient", gas_js)
+        self.assertIn("function syncClientToGoogleContacts", gas_js)
+        self.assertIn("People.People.createContact", gas_js)
         self.assertNotIn("notifierSandrineEmail(delMeta)", gas_js)
         self.assertNotIn("notifierSandrineEmail(moveMeta)", gas_js)
         self.assertNotIn("notifierSandrineEmail(createMeta)", gas_js)
@@ -1255,6 +1257,31 @@ class TestCaninBotRegression(unittest.TestCase):
             h_ok.do_GET()
             self.assertEqual(codes_ok[0], 200)
             self.assertEqual(json.loads(h_ok.wfile.getvalue().decode("utf-8"))["count"], 1)
+        finally:
+            ws.CLIENTS_DB[:] = orig_db
+
+    def test_pro_client_save_contacts_sync_created(self):
+        orig_db = list(ws.CLIENTS_DB)
+        try:
+            mock_r = MagicMock(status_code=200)
+            mock_r.json.return_value = {
+                "status": "success",
+                "message": "Fiche enregistrée",
+                "contacts_sync": {"ok": True, "action": "created"},
+                "client": {"id": "CANIN-NEW-GC", "nom_animal": "Nougat", "nom_maitre": "Claire"},
+            }
+            h, codes = self._make_post_handler("/api/pro/client/save", {
+                "nom_animal": "Nougat",
+                "nom_maitre": "Claire",
+                "telephone": "0612345678",
+                "cat": "B",
+            }, pin=ws.PRO_PIN)
+            with patch.object(ws.requests, "post", return_value=mock_r):
+                h.do_POST()
+            self.assertEqual(codes[0], 200)
+            res = json.loads(h.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(res["contacts_sync"]["action"], "created")
+            self.assertEqual(res["message"], "Fiche enregistrée + ajoutée à Google Contacts !")
         finally:
             ws.CLIENTS_DB[:] = orig_db
 
