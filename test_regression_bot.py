@@ -197,9 +197,12 @@ class TestCaninBotRegression(unittest.TestCase):
             cat_c, dur_c, _ = ws.qualifier_categorie_animal(nom_animal="TestNaya99", espece="Chien", race="Husky")
             self.assertEqual((cat_c, dur_c), ("C", 90))
 
-            for r_b in ["Berger Australien", "Cocker", "Berger des Pyrénées", "Labrit", "Setter", "Chien d'eau Espagnol / Lagotto", "Épagneul Breton"]:
+            for r_b in ["Berger Australien", "Bearded Collie", "Berger Allemand", "Cocker", "Berger des Pyrénées", "Labrit", "Setter", "Chien d'eau Espagnol / Lagotto", "Épagneul Breton"]:
                 cb, db_val, _ = ws.qualifier_categorie_animal(nom_animal="TestB99", espece="Chien", race=r_b)
                 self.assertEqual((cb, db_val), ("B", 60), msg=r_b)
+
+            c_bapl, d_bapl, _ = ws.qualifier_categorie_animal(nom_animal="TestBAPL99", espece="Chien", race="Berger Allemand Poils Longs")
+            self.assertEqual((c_bapl, d_bapl), ("C", 90))
 
             for r_a in ["Labrador", "Braque"]:
                 ca, da_val, _ = ws.qualifier_categorie_animal(nom_animal="TestA99", espece="Chien", race=r_a)
@@ -400,8 +403,19 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertTrue(len(golden_single) >= 24)
         self.assertEqual([c["id"] for c in golden_single if c.get("cat") != "B"], [])
         by_all_id = {c["id"]: c for c in db}
-        for mid in ("CANIN-0176", "CANIN-0191", "CANIN-0238"):
+        for mid in ("CANIN-0176", "CANIN-0191", "CANIN-0238", "CANIN-0254", "CANIN-0290"):
             self.assertEqual(by_all_id[mid]["cat"], "D")
+
+        bearded_single = [
+            c for c in db
+            if "bearded" in (c.get("race") or "").lower()
+            and c["id"] not in ("CANIN-0254", "CANIN-0290")
+        ]
+        self.assertTrue(len(bearded_single) >= 32)
+        self.assertEqual([c["id"] for c in bearded_single if c.get("cat") != "B"], [])
+        self.assertEqual(by_all_id["CANIN-0174"]["cat"], "B")
+        self.assertEqual(by_all_id["CANIN-0430"]["cat"], "B")
+        self.assertEqual(by_all_id["CANIN-0282"]["cat"], "C")
 
     def test_qualifier_reads_live_clients_db_and_phone(self):
         orig_db = list(ws.CLIENTS_DB)

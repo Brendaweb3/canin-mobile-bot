@@ -705,7 +705,7 @@ def qualifier_categorie_animal(nom_animal: str, espece: str, race: str, telephon
 
     # CHIENS CLASSÉS CATÉGORIE B (1h00) PAR RÈGLE MÉTIER SANDRINE
     races_b = [
-        "golden", "golden retriever", "setter", "border collie",
+        "golden", "golden retriever", "setter", "border collie", "bearded collie",
         "berger allemand", "malinois", "maltais", "bichon maltais", "griffon",
         "berger australien", "cocker", "épagneul", "epagneul",
         "labrit", "berger des pyrénées", "berger des pyrenees", "chien d'eau", "lagotto"
