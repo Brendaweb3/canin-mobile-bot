@@ -396,6 +396,13 @@ class TestCaninBotRegression(unittest.TestCase):
         cats_c = [c for c in ba if c["cat"] == "C"]
         self.assertEqual(len(cats_c), 0)
 
+        golden_single = [c for c in db if c.get("race") == "Golden Retriever"]
+        self.assertTrue(len(golden_single) >= 24)
+        self.assertEqual([c["id"] for c in golden_single if c.get("cat") != "B"], [])
+        by_all_id = {c["id"]: c for c in db}
+        for mid in ("CANIN-0176", "CANIN-0191", "CANIN-0238"):
+            self.assertEqual(by_all_id[mid]["cat"], "D")
+
     def test_qualifier_reads_live_clients_db_and_phone(self):
         orig_db = list(ws.CLIENTS_DB)
         try:
