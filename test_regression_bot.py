@@ -194,8 +194,16 @@ class TestCaninBotRegression(unittest.TestCase):
             cat_b, dur_b, _ = ws.qualifier_categorie_animal(nom_animal="TestRex99", espece="Chien", race="Golden Retriever")
             self.assertEqual((cat_b, dur_b), ("B", 60))
 
-            cat_c, dur_c, _ = ws.qualifier_categorie_animal(nom_animal="TestNaya99", espece="Chien", race="Berger Australien")
+            cat_c, dur_c, _ = ws.qualifier_categorie_animal(nom_animal="TestNaya99", espece="Chien", race="Husky")
             self.assertEqual((cat_c, dur_c), ("C", 90))
+
+            for r_b in ["Berger Australien", "Cocker", "Berger des Pyrénées", "Labrit", "Setter", "Chien d'eau Espagnol / Lagotto", "Épagneul Breton"]:
+                cb, db_val, _ = ws.qualifier_categorie_animal(nom_animal="TestB99", espece="Chien", race=r_b)
+                self.assertEqual((cb, db_val), ("B", 60), msg=r_b)
+
+            for r_a in ["Labrador", "Braque"]:
+                ca, da_val, _ = ws.qualifier_categorie_animal(nom_animal="TestA99", espece="Chien", race=r_a)
+                self.assertEqual((ca, da_val), ("A", 30), msg=r_a)
 
             cat_d, dur_d, _ = ws.qualifier_categorie_animal(nom_animal="TestOurs99", espece="Chien", race="Terre-Neuve")
             self.assertEqual((cat_d, dur_d), ("D", 120))
@@ -383,8 +391,10 @@ class TestCaninBotRegression(unittest.TestCase):
         self.assertEqual(by_id["CANIN-0302"]["cat"], "B")
         self.assertEqual(by_id["CANIN-0583"]["cat"], "B")
         self.assertEqual(by_id["CANIN-0254"]["cat"], "D")
+        cats_b = [c for c in ba if c["cat"] == "B"]
+        self.assertEqual(len(cats_b), 20)
         cats_c = [c for c in ba if c["cat"] == "C"]
-        self.assertEqual(len(cats_c), 18)
+        self.assertEqual(len(cats_c), 0)
 
     def test_qualifier_reads_live_clients_db_and_phone(self):
         orig_db = list(ws.CLIENTS_DB)

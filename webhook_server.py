@@ -688,7 +688,7 @@ def qualifier_categorie_animal(nom_animal: str, espece: str, race: str, telephon
 
     # DICTIONNAIRE EXHAUSTIF DES GÉANTS & TRÈS GRANDS CHIENS (Cat. D - 2h00 strict)
     races_d = [
-        "patou", "pyrénées", "pyrenees", "montagne des pyrénées", "montagne des pyrenees",
+        "patou", "montagne des pyrénées", "montagne des pyrenees",
         "terre neuve", "terre-neuve", "leonberg", "léonberg", "saint bernard", "saint-bernard",
         "bouvier bernois", "briard", "bobtail", "dogue allemand", "dogue de bordeaux",
         "mastiff", "cane corso", "malamute", "barzoï", "lévrier irlandais", "irish wolfhound",
@@ -698,22 +698,24 @@ def qualifier_categorie_animal(nom_animal: str, espece: str, race: str, telephon
     # DICTIONNAIRE EXHAUSTIF DES GRANDS CHIENS & POILS LOURDS (Cat. C - 1h30 strict)
     races_c = [
         "berger allemand poil long", "berger allemand poils longs",
-        "labrador", "berger australien", "beauceron",
-        "cocker", "épagneul", "epagneul", "samoyède", "samoyede", "husky",
+        "beauceron", "samoyède", "samoyede", "husky",
         "chow", "chow-chow", "collie", "berger blanc suisse", "springer",
-        "braque", "dalmatien", "boxer", "rottweiler", "berger picard", "weimaraner", "braque de weimar"
+        "dalmatien", "boxer", "rottweiler", "berger picard"
     ]
 
     # CHIENS CLASSÉS CATÉGORIE B (1h00) PAR RÈGLE MÉTIER SANDRINE
     races_b = [
         "golden", "golden retriever", "setter", "border collie",
-        "berger allemand", "malinois", "maltais", "bichon maltais", "griffon"
+        "berger allemand", "malinois", "maltais", "bichon maltais", "griffon",
+        "berger australien", "cocker", "épagneul", "epagneul",
+        "labrit", "berger des pyrénées", "berger des pyrenees", "chien d'eau", "lagotto"
     ]
 
-    # PETITS CHIENS POIL RAS (Cat. A - 30 min)
+    # PETITS CHIENS POIL RAS & RACES RAPIDES (Cat. A - 30 min)
     races_a = [
         "chihuahua", "pinscher", "teckel poil ras", "jack russel poil ras", "jack russell poil ras",
-        "whippet", "petit lévrier italien", "boston terrier", "bouledogue français poil ras"
+        "whippet", "petit lévrier italien", "boston terrier", "bouledogue français poil ras",
+        "labrador", "braque", "weimaraner", "braque de weimar"
     ]
 
     for r in races_d:
